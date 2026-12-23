@@ -626,7 +626,10 @@ def _strings(source: str) -> Iterator[str]:
     except SyntaxError:             # written for another Python version: read it as text
         yield from re.findall(r"""["']([^"'\n]*)["']""", source)
         return
+    pieces = {id(v) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for v in node.values}
     for node in ast.walk(tree):
+        if id(node) in pieces:      # already part of its f-string
+            continue
         if isinstance(node, ast.JoinedStr):
             yield "".join(str(v.value) if isinstance(v, ast.Constant) else "{}" for v in node.values)
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
