@@ -607,8 +607,10 @@ def wording(old: Surface, new: Surface, used: set[str]) -> list[Reworded]:
     reach = _reach(old, used) | _reach(new, used)
     groups = {t for op in new.ops.values() if op["call"] in used for t in op.get("tags", [])}
     out = []
-    for key in sorted(old.words.keys() & new.words.keys()):
-        (_, before), (label, after) = old.words[key], new.words[key]
+    tags = {k for k in old.words.keys() ^ new.words.keys() if k[0] == "tag"}     # a tag need not be described at all
+    for key in sorted(old.words.keys() & new.words.keys() | tags):
+        label = (new.words.get(key) or old.words[key])[0]
+        before, after = (s.words.get(key, ("", ""))[1] for s in (old, new))
         if before != after:
             kind, owner, _ = key
             ours = {"document": bool(used), "schema": owner in reach, "tag": owner in groups,
@@ -964,7 +966,7 @@ def _record(src: dict[str, Any], raw: bytes, doc: Any, feed: list[tuple[str, str
 def _save(root: pathlib.Path, cfg: dict[str, Any], pins: dict[str, bytes]) -> None:
     """Write the pins and what describes them. Everything is prepared before anything is replaced."""
     specs = root / "specs"
-    rows = ["| File | Version | Operations | Schemas | Reviewed | Source |", "|---|---|---:|---:|---|---|"]
+    rows = ["| File | Version | Operations | Schemas | Reviewed (UTC) | Source |", "|---|---|---:|---:|---|---|"]
     rows += [f"| `{s['file']}` | {s.get('version', '')} | {s['operations']} | {s['schemas']} | {s['checked']} "
              f"| {s['url']} |" for s in cfg["sources"]]
     digests = [f"{s['sha256']}  {s['file']}" for s in cfg["sources"]]

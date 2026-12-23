@@ -7,7 +7,7 @@ All notable changes to this project are documented here. Format loosely follows
 ### Added
 - **A weekly check of Google's published API documents** (#58): `scripts/api_review.py` and
   `.github/workflows/api-review.yml` compare `specs/` with the live documents and release notes, and keep one
-  issue open while they differ.
+  issue open while there is something to review.
 
 ### Changed
 - **The API snapshots are current as of 2026-12-22** (#58). No method was added or removed. Google added 13

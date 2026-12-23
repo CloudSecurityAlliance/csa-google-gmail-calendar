@@ -8,8 +8,8 @@ see `policy._GATES`'s own note on why `delete_draft` sits here rather than behin
 
 ADR-001 naming, enforced by `tests/test_mcp_capabilities.py::test_no_tool_is_named_delete_email`:
 `archive_email`, `trash_email`, `untrash_email` (never a bare `delete_email` - Google's own
-permanent delete needs `https://mail.google.com/` and is gated `policy.MAIL_DELETE`, off by
-default, and no tool in this task calls it at all).
+permanent delete is gated `policy.MAIL_DELETE`, for which this server asks for
+`https://mail.google.com/`, off by default, and no tool in this task calls it at all).
 """
 from __future__ import annotations
 

@@ -27,7 +27,8 @@ Created 2026-09-16.
 - [ ] **Message analysis to a verdict** — raw MIME, SPF/DKIM/DMARC/ARC, header-presentation sanity.
   The Mailchimp phish is the regression test.
 - [ ] **The three gaps nobody reaches** — `calendar.calendars` (7), `calendar.acl` (7),
-  `gmail.users.settings.filters` (4). Detail and the scope trap in [`GOALS.md`](GOALS.md).
+  `gmail.users.settings.filters` (4). Detail and the scope trap in [`GOALS.md`](GOALS.md);
+  for filters, Google has since added scopes that avoid it.
 
 ## Drift
 

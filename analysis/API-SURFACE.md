@@ -1,11 +1,11 @@
 # API surface: Gmail v1 and Calendar v3
 
 **Start here.** Generated 2026-08-31 from the Discovery snapshots in `specs/`, and
-still exact for the current ones (re-checked 2026-12-22 against `gmail:v1` rev 20261214 and
-`calendar:v3` rev 20261216: the same 117 methods). Regenerate with
+re-checked 2026-12-22 against `gmail:v1` rev 20261214 and `calendar:v3` rev 20261216: the same 117
+methods. The rest of this page is the analysis of 2026-08-31, corrected where the re-check found a change. Regenerate with
 `python3 scripts/inventory.py`; the row-level detail is `operation-inventory.csv`.
 
-Nothing is implemented. This file is the enumeration and the findings that will
+Nothing was implemented when this was written. This file is the enumeration and the findings that will
 constrain the design, not a description of a product.
 
 ## The count
@@ -17,8 +17,8 @@ The "reachable via claude.ai connector" column maps each family onto the tool in
 indirectly. **26 of 117 methods are reachable. 91 are not.**
 
 That column measures the **claude.ai connectors**, which are the only MCP surfaces probed live.
-Google's own `gmailmcp`/`calendarmcp` servers have not been captured; on the Drive precedent they
-reach the same or fewer. See `PRIOR-ART.md` for why the two are not the same product.
+Google's own `gmailmcp`/`calendarmcp` servers were captured later, on 2026-09-16 (`research/captures/`), and
+are not in this column. See `PRIOR-ART.md` for why the two are not the same product.
 
 ### Gmail v1 — 79 methods, 15 families
 
@@ -102,16 +102,17 @@ and trash operations.
 *Design consequence:* never take a scope list from prose. Every method in
 `operation-inventory.csv` carries its own `scopes` column, taken from the Discovery
 document — the same artifact Google generates its client libraries from. That column is
-the authorization fact to bind a policy layer to. **Gmail declares 14 distinct scopes and
-Calendar 17**, which is a finer-grained thing to bind to than Zendesk's 54 but far better
+the authorization fact to bind a policy layer to. **Gmail declares 26 distinct scopes and
+Calendar 18** (14 and 17 before late 2026), which is a finer-grained thing to bind to than Zendesk's 54 but far better
 than Skilljar's all-or-nothing key.
 
 Note the trap in that column: sorting scopes by string length puts `calendar` first, and
 `calendar` is the *broadest* scope in the set. Narrowness has to be a declared partial
 order, not an inferred one.
 
-One more trap sits a level up: `narrowest_scope` says what the API would *accept* for that one
-method in isolation, not what this server should *request* given everything a capability
+One more trap sits a level up: `narrowest_scope` says which of the scopes **this project has ranked** the
+API would *accept* for that one method in isolation. It leaves out the 13 that Google added in late 2026
+(`scopes.NOT_ADOPTED`), so for some methods the `scopes` column lists a narrower one. Nor does it say what this server should *request* given everything a capability
 turns on — `events.get`'s narrowest listed scope cannot read a private calendar and
 `events.insert`'s cannot patch an event someone else organised, so `auth._CAPABILITY_SCOPES`
 deliberately requests a broader, ranked-at-or-above scope for both (carry-forward-task-9.md).
@@ -125,8 +126,8 @@ makes about a method being current is only as good as the snapshot date in
 
 ### 5. One observed tool cannot be reproduced
 
-`search_events` — shipped by the claude.ai Calendar connector, undocumented by Google, and of
-unverified presence on Google's own server — performs **semantic** search over the primary
+`search_events` — shipped by the claude.ai Calendar connector, undocumented by Google when this was written, and
+on Google's own server too by 2026-09-16 (`research/captures/`) — performs **semantic** search over the primary
 calendar. No public Calendar
 API method does semantic search — `events.list` offers `q`, a verbatim AND-match over
 title, description, location and attendees. Whatever Google runs behind

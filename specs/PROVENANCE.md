@@ -37,16 +37,16 @@ The raw sha256 stays recorded because it identifies the exact bytes committed he
 
 ## Change log
 
-- **2026-12-22** — Re-pinned both after review. Still 79 + 38 = 117 methods; none added or removed.
+- **2026-12-22** (2026-12-23 UTC, as in the table below) — Re-pinned both after review. Still 79 + 38 = 117 methods; none added or removed.
   - Gmail added 12 narrower scopes (messages, drafts, labels, filters, send to yourself) and Calendar one
     (`calendar.settings`). They are listed in `scopes.NOT_ADOPTED`: known, and not requested yet.
   - `drafts.send`, `drafts.update` and `drafts.delete` no longer accept
     `gmail.addons.current.action.compose`. We never request it.
   - A calendar now has `workingHours`.
-  - **Calendar's default for `sendUpdates` changed.** The description of creating an event used to say
-    nobody is told by default. It now says guests outside Google Calendar are emailed (`externalOnly`), and
-    so do delete, patch, update, move and quick add. This server always sends an explicit value, so its
-    behaviour is the same.
+  - **Calendar documents a different default for `sendUpdates`.** Creating an event used to say "The default is
+    false". It now says `externalOnly`: guests outside Google Calendar are emailed. Delete, patch, update,
+    move and quick add, which named no default, now say the same. Whether the API's behaviour changed or
+    only its description is not known. This server always sends an explicit value.
 - **2026-09-16** — Re-fetched both. Gmail's revision moved `20260824` → `20260907`;
   the `revision` string is the *only* field that changed in the whole document, so the
   snapshot was updated but no method, scope, parameter or schema moved. Calendar was
@@ -59,7 +59,7 @@ The raw sha256 stays recorded because it identifies the exact bytes committed he
 ## Current pins
 
 <!-- api-review: generated, do not edit -->
-| File | Version | Operations | Schemas | Reviewed | Source |
+| File | Version | Operations | Schemas | Reviewed (UTC) | Source |
 |---|---|---:|---:|---|---|
 | `gmail-v1-discovery.json` | 20261214 | 79 | 56 | 2026-12-23 | https://gmail.googleapis.com/$discovery/rest?version=v1 |
 | `calendar-v3-discovery.json` | 20261216 | 38 | 39 | 2026-12-23 | https://www.googleapis.com/discovery/v1/apis/calendar/v3/rest |

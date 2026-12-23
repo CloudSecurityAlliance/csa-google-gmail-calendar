@@ -42,8 +42,9 @@ MAIL_WRITE = "mail.write"        # draft CRUD, label application, trash/untrash,
 # therefore consenting to more than "this server may send mail" at the OAuth level, even though
 # every tool this server ships keeps that authority behind MAIL_WRITE.
 MAIL_SEND = "mail.send"
-# The 3 permanent-destroy Gmail methods whose ONLY scope is bare `https://mail.google.com/`:
-# messages.delete, messages.batchDelete, threads.delete. Trash is not among them - trashing
+# The 3 permanent-destroy Gmail methods: messages.delete, messages.batchDelete, threads.delete.
+# `auth.py` asks for bare `https://mail.google.com/` for them, which was their only scope until
+# Google added `gmail.messages` and `gmail.messages.delete` in late 2026 (not adopted here). Trash is not among them - trashing
 # needs only gmail.modify, which is why it lives in MAIL_WRITE instead. No Backend method in
 # this plan implements any of the three (see Task list), so nothing gates on MAIL_DELETE yet -
 # it is defined and reserved rather than wired up, and stays out of DEFAULT_ENABLED so a future
