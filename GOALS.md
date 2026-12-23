@@ -73,8 +73,10 @@ security consequence is the one nobody has built.
   | `gmail.users.settings.filters` | 4 | Filter rules — and the scope trap below |
 
   **The filters gap has a cost the other two do not.** `settings.filters` and its neighbours
-  (`delegates`, `forwardingAddresses`, `getAutoForwarding`) accept exactly four scopes and **none is
-  settings-only-read**: `gmail.readonly` reads every message body in every mailbox, and
+  (`delegates`, `forwardingAddresses`, `getAutoForwarding`) accepted exactly four scopes when this was
+  written and **none was settings-only-read**. *(Changed by 2026-12-22: Google added
+  `gmail.settings.filters.readonly` and `gmail.settings.filters`, which reach filters and nothing else.
+  This server does not ask for them yet. The other three families are still as described.)* `gmail.readonly` reads every message body in every mailbox, and
   `gmail.settings.basic` can *create* filters and forwarding rules. So reaching filters at all means
   taking one of those two, and the honest framing is that this project offers the **capability** —
   list, create, delete a filter for the operating user, under their own credential and their own ACLs.

@@ -4,7 +4,15 @@ All notable changes to this project are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Added
+- **A weekly check of Google's published API documents** (#58): `scripts/api_review.py` and
+  `.github/workflows/api-review.yml` compare `specs/` with the live documents and release notes, and keep one
+  issue open while there is something to review.
+
 ### Changed
+- **The API snapshots are current as of 2026-12-22** (#58). No method was added or removed. Google added 13
+  narrower permissions; this server knows about them and does not ask for them yet, so nobody has to consent
+  again.
 - **The README and the package summary say this project is not affiliated with or endorsed
   by Google.** The name carries Google's, so the README now states that near the top, with a
   trademark notice, and the PyPI summary ends with it. Documentation and package metadata

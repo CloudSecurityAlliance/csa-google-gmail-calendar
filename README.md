@@ -289,7 +289,7 @@ capability gating (the auth-lifecycle and configuration-surface tools).
 | `describe_configuration` | - | yes | yes | What this deployment has enabled, what it is hiding and why, and whether its cached |
 | `find_free_time` | calendar.read |  |  | When are we free - not when are we busy. `free` lists the gaps, inside |
 | `forward` | mail.send | yes |  | Forward a message to NEW recipients, quoting the original sender, date, subject |
-| `get_attachment` | mail.read | yes |  | Download one attachment from a message to disk, under the configured attachment |
+| `get_attachment` | mail.read | yes |  | Download one attachment from a message to disk, under the configured download |
 | `get_draft` | mail.read | yes | yes | One draft's subject, to/cc, and body (truncated the same way `get_message`'s |
 | `get_event` | calendar.read |  | yes | One event's full detail by id - summary, time, location, description, and every |
 | `get_message` | mail.read | yes | yes | Read one message: headers, body as Markdown, and its real attachments (metadata |

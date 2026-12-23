@@ -10,7 +10,7 @@ like, because every one of them fails quietly rather than loudly.
 
 | Resource | What depends on it | What its change looks like |
 |---|---|---|
-| **Gmail + Calendar REST APIs** | Every tool. Egress only | A field or scope moves and tools fail at the seam. Nothing here watches upstream — CINO-Engineering#49 is the fleet-level version of that gap |
+| **Gmail + Calendar REST APIs** | Every tool. Egress only | A field or scope moves and tools fail at the seam. A weekly check (`.github/workflows/api-review.yml`) compares Google's documents and release notes with `specs/` and keeps one `upstream-drift` issue; a change Google doesn't publish still shows up only as a failing call |
 | **Google Cloud project `csa-gmail-calendar-mcp`** | The OAuth client every install uses | Delete or unpublish it and **every cached token stops refreshing** — and the failure arrives as "could not refresh cached credentials", naming nothing. The sibling lived this: csa-google-workspace#495, #510 |
 | **The consent screen's name** | What a member sees when authorising | It is a user-visible claim about who is asking. Changing it changes what they are agreeing to |
 | **PyPI + Trusted Publishing (OIDC)** | Installation. No long-lived token; attestations required | The supply-chain surface |
@@ -19,9 +19,10 @@ like, because every one of them fails quietly rather than loudly.
 
 ## The recurring work
 
-Reactive by design; there is no schedule. Three standing triggers:
+One weekly job, the API document check. Otherwise reactive, with three standing triggers:
 
-1. **Google changes a scope or deprecates an endpoint.** The only detector is a failing call.
+1. **Google changes a scope or deprecates an endpoint.** The weekly check opens an `upstream-drift`
+   issue if Google publishes it; otherwise the detector is a failing call.
 2. **A credential or project is rotated.** This has a hard deadline attached, because every
    member is locked out until the new client is distributed — and `authenticate` cannot fix it,
    only replacing the client can.

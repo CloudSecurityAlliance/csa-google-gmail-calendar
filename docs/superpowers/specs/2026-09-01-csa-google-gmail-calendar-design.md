@@ -86,7 +86,8 @@ calendar.acl.share   acl.insert/patch/update/delete                  OFF by defa
 Google's own scope boundaries supply the `share` and `delete` lines where they exist:
 
 - **`share`** — `gmail.settings.sharing` and `calendar.acls`.
-- **`delete`** — the three Gmail methods whose *only* scope is bare `https://mail.google.com/`:
+- **`delete`** — the three Gmail methods whose *only* scope was bare `https://mail.google.com/` until late 2026 (Google has
+  since added narrower ones, not adopted here):
   `messages.delete`, `messages.batchDelete`, `threads.delete`. Trash is not among them; it needs
   only `gmail.modify`. Google encoded the reversible/irreversible split in scope design.
 

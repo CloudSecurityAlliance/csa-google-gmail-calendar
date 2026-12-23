@@ -66,7 +66,7 @@ prompt-injection checks). The second is roughly half the product — see §9 of 
    reports **0 operations for Gmail** and is not obviously wrong until you look at the number.
 
 2. **Every method carries its own `scopes` array**, and it is an **any-of** set, not a category.
-   17 distinct scope-sets per API, one spanning four families and four HTTP verbs. You cannot read
+   24 distinct scope-sets for Gmail and 17 for Calendar, one spanning four families and four HTTP verbs. You cannot read
    a capability off a method's scope list. Sorting scopes by string length puts `calendar` first,
    and `calendar` is the *broadest* scope in the set — narrowness must be a declared partial
    order, never an inferred one.
