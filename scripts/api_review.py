@@ -640,8 +640,9 @@ def used_in_code(roots: Iterable[pathlib.Path], calls: Iterable[str]) -> set[str
     built at run time is missed, so a change not marked as ours is still listed.
     """
     sources = [p.read_text(encoding="utf-8", errors="replace") for r in roots for p in sorted(r.rglob("*.py"))]
-    paths = {path_key(t).split("?")[0].removesuffix(".json").rstrip("/")
-             for src in sources for t in _strings(src) if t.startswith("/")}
+    # A path may follow a host, or a variable holding one.
+    found = (re.match(r"(?:https?://[^/\s]+|\{\})?(/.*)", t, re.DOTALL) for src in sources for t in _strings(src))
+    paths = {path_key(m[1]).split("?")[0].removesuffix(".json").rstrip("/") for m in found if m}
     text = "\n".join(sources)
     out = set()
     for call in calls:
