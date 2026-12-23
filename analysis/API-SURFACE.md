@@ -1,7 +1,8 @@
 # API surface: Gmail v1 and Calendar v3
 
-**Start here.** Generated 2026-08-31 from the Discovery snapshots in `specs/`
-(`gmail:v1` rev 20260824, `calendar:v3` rev 20260826). Regenerate with
+**Start here.** Generated 2026-08-31 from the Discovery snapshots in `specs/`, and
+still exact for the current ones (re-checked 2026-12-22 against `gmail:v1` rev 20261214 and
+`calendar:v3` rev 20261216: the same 117 methods). Regenerate with
 `python3 scripts/inventory.py`; the row-level detail is `operation-inventory.csv`.
 
 Nothing is implemented. This file is the enumeration and the findings that will

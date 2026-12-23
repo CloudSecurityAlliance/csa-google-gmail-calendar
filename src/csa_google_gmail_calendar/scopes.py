@@ -81,6 +81,19 @@ UNRANKED: frozenset[str] = frozenset({
     f"{_BASE}gmail.addons.current.message.readonly",
 })
 
+# Narrower scopes Google added in late 2026. This server doesn't ask for them yet: doing so changes
+# what every user consents to, so adopting one is a decision of its own. Until then `narrowest()`
+# must not name them. Move one into its order above when it is adopted.
+NOT_ADOPTED: frozenset[str] = frozenset(f"{_BASE}{name}" for name in (
+    "calendar.settings",
+    "gmail.drafts", "gmail.drafts.create", "gmail.drafts.readonly",
+    "gmail.labels.create", "gmail.labels.readonly",
+    "gmail.messages", "gmail.messages.delete", "gmail.messages.modify", "gmail.messages.readonly",
+    "gmail.send.self",
+    "gmail.settings.filters", "gmail.settings.filters.readonly",
+))
+UNRANKED |= NOT_ADOPTED
+
 _ORDERS = {"gmail": _GMAIL_ORDER, "calendar": _CALENDAR_ORDER}
 
 
