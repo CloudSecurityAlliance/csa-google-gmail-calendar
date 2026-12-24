@@ -685,3 +685,24 @@ def test_an_account_switch_during_a_terminal_refresh_wins(tmp_path, monkeypatch)
     monkeypatch.setattr(auth, "_refresh", lambda creds: token.write_text("bob signed in"))
     assert auth.load_credentials("unused.json", str(token), []).who == "bob signed in"
     assert token.read_text() == "bob signed in"
+
+
+def test_a_sign_in_file_that_never_stops_changing_is_an_error_not_a_crash(tmp_path, monkeypatch):
+    token = tmp_path / "token.json"
+    token.write_text("x")
+    refreshes = []
+
+    class _Expired:
+        valid, expired, refresh_token = False, True, "r"
+
+    def refresh(creds):
+        refreshes.append(1)
+        token.write_text("x" * (len(refreshes) + 1))
+    monkeypatch.setattr(auth, "_read_cached", lambda *a, **k: _Expired())
+    monkeypatch.setattr(auth, "_refresh", refresh)
+    for load in (lambda: auth.load_cached_credentials(str(token), []),
+                 lambda: auth.load_credentials("unused.json", str(token), [])):
+        refreshes.clear()
+        with pytest.raises(AuthError, match="keeps changing"):
+            load()
+        assert len(refreshes) == 3
