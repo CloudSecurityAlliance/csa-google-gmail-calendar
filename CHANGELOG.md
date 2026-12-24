@@ -13,6 +13,7 @@ All notable changes to this project are documented here. Format loosely follows
 - **`get_message` says whether the domain in From really sent the message** (#57): the SPF, DKIM and DMARC results Google
   recorded, a verdict with the reason, and warnings such as replies going to an unrelated domain. A result the
   sender could have written is never used. `include_headers=true` returns every header.
+- **[Setup guide](docs/setup.md)** for Claude, Codex and Antigravity (#47).
 - **`set_event_reminders` and `set_event_availability`** (#35), and `reminders` and `show_as` on `create_event`.
   Nobody is notified, and only that part of the event changes.
 - **`search_messages(include_headers=true)`** (#56): date, sender, to, cc and subject for each message, with no

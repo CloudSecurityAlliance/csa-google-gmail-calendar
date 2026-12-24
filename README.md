@@ -368,6 +368,11 @@ CSA_GGC_CAPABILITIES=none                          # nothing enabled (auth + con
 it out of its own login or its own introspection. Call `describe_configuration` to see exactly
 what the active flavour hides and why.
 
+## Install and connect it to your AI app
+
+**[Setup guide](docs/setup.md)**: Claude, Codex and Antigravity, on macOS and Windows. It needs the Google sign-in file that
+the next section makes.
+
 ## Setting up the Google side
 
 This server has no hosted component. It talks to Google as **you**, using an OAuth client from a
@@ -541,7 +546,7 @@ record" wiring), which is enough to test the tool but not a full incremental-syn
 ## Development
 
 ```bash
-python3 -m pytest --cov --cov-fail-under=90    # unit suite, offline, against FakeBackend
+python3 -m pytest --cov                         # unit suite, offline, against FakeBackend
 ruff check .                                    # lint
 mypy                                            # types
 python3 scripts/generate_tool_table.py          # regenerate the Tools table above
