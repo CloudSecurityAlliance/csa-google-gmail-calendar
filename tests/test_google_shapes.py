@@ -641,15 +641,68 @@ def test_a_redirect_is_not_followed():
     assert SendOnceHttp().follow_redirects is False
 
 
-def test_a_refresh_does_not_put_back_an_account_somebody_just_left(tmp_path, monkeypatch):
+def test_an_account_switch_during_a_refresh_wins(tmp_path, monkeypatch):
+    """The old account is neither written back nor used: the call goes out as the new one."""
+    token = tmp_path / "token.json"
+    token.write_text("alice")
+
+    class _Creds:
+        expired, refresh_token = True, "r"
+
+        def __init__(self, who):
+            self.who, self.valid = who, who != "alice"
+    monkeypatch.setattr(auth, "_read_cached", lambda *a, **k: _Creds(token.read_text()))
+    monkeypatch.setattr(auth, "_refresh", lambda creds: token.write_text("bob signed in"))
+    written = []
+    monkeypatch.setattr(auth, "_write_token", lambda *a: written.append(a))
+    assert auth.load_cached_credentials(str(token), []).who == "bob signed in"
+    assert written == [] and token.read_text() == "bob signed in"
+
+
+def test_signing_out_during_a_refresh_wins(tmp_path, monkeypatch):
     token = tmp_path / "token.json"
     token.write_text("alice")
 
     class _Expired:
         valid, expired, refresh_token = False, True, "r"
     monkeypatch.setattr(auth, "_read_cached", lambda *a, **k: _Expired())
+    monkeypatch.setattr(auth, "_refresh", lambda creds: token.unlink())
+    with pytest.raises(AuthError, match="nobody has signed in yet"):
+        auth.load_cached_credentials(str(token), [])
+    assert not token.exists()
+
+
+def test_an_account_switch_during_a_terminal_refresh_wins(tmp_path, monkeypatch):
+    token = tmp_path / "token.json"
+    token.write_text("alice")
+
+    class _Creds:
+        expired, refresh_token = True, "r"
+
+        def __init__(self, who):
+            self.who, self.valid = who, who != "alice"
+    monkeypatch.setattr(auth, "_read_cached", lambda *a, **k: _Creds(token.read_text()))
     monkeypatch.setattr(auth, "_refresh", lambda creds: token.write_text("bob signed in"))
-    written = []
-    monkeypatch.setattr(auth, "_write_token", lambda *a: written.append(a))
-    auth.load_cached_credentials(str(token), [])
-    assert written == [] and token.read_text() == "bob signed in"
+    assert auth.load_credentials("unused.json", str(token), []).who == "bob signed in"
+    assert token.read_text() == "bob signed in"
+
+
+def test_a_sign_in_file_that_never_stops_changing_is_an_error_not_a_crash(tmp_path, monkeypatch):
+    token = tmp_path / "token.json"
+    token.write_text("x")
+    refreshes = []
+
+    class _Expired:
+        valid, expired, refresh_token = False, True, "r"
+
+    def refresh(creds):
+        refreshes.append(1)
+        token.write_text("x" * (len(refreshes) + 1))
+    monkeypatch.setattr(auth, "_read_cached", lambda *a, **k: _Expired())
+    monkeypatch.setattr(auth, "_refresh", refresh)
+    for load in (lambda: auth.load_cached_credentials(str(token), []),
+                 lambda: auth.load_credentials("unused.json", str(token), [])):
+        refreshes.clear()
+        with pytest.raises(AuthError, match="keeps changing"):
+            load()
+        assert len(refreshes) == 3

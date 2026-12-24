@@ -686,8 +686,14 @@ def client_project_id(path: str | None) -> str | None:
     return _public_identity_fields(path).get("project_id")
 
 
+def _one_try_fewer(tries: int) -> None:
+    if tries <= 1:
+        raise AuthError("the saved sign-in keeps changing, so it can't be used. Is another "
+                        "program writing to it? Nothing was sent or changed.")
+
+
 def load_credentials(client_secrets_path: str, token_path: str, required: list[str],
-                     *, force: bool = False) -> Credentials:
+                     *, force: bool = False, _tries: int = 3) -> Credentials:
     """Interactive: reuse the cache, else open a browser for consent. Terminal use only.
 
     `force=True` ignores the cache and re-consents. It does not delete anything: the
@@ -699,11 +705,15 @@ def load_credentials(client_secrets_path: str, token_path: str, required: list[s
     `load_cached_credentials` instead, which has no such branch.
     """
     token_path = os.path.expanduser(token_path)
+    before = token_version(token_path)
     creds = None if force else _read_cached(token_path, required)
     if creds and creds.valid:
         return creds
     if creds and creds.expired and creds.refresh_token:
         _refresh(creds)
+        if token_version(token_path) != before:     # as in `load_cached_credentials`
+            _one_try_fewer(_tries)
+            return load_credentials(client_secrets_path, token_path, required, _tries=_tries - 1)
     else:
         config = read_client_secrets(client_secrets_path)    # we open it; see read_client_secrets (#449)
         creds = InstalledAppFlow.from_client_config(config, required).run_local_server(port=0)
@@ -725,7 +735,8 @@ def token_version(token_path: str) -> tuple[int, int, int] | None:
     return found.st_mtime_ns, found.st_size, found.st_ino
 
 
-def load_cached_credentials(token_path: str, required: list[str]) -> Credentials:
+def load_cached_credentials(token_path: str, required: list[str], *,
+                            _tries: int = 3) -> Credentials:
     """Non-interactive: usable credentials from the token cache, or `AuthError`.
 
     This function deliberately contains **no** `InstalledAppFlow` branch, so a caller that
@@ -761,9 +772,12 @@ def load_cached_credentials(token_path: str, required: list[str]) -> Credentials
     if creds.expired and creds.refresh_token:
         _refresh(creds)
         # Refreshing takes a network call. If somebody signed in or out meanwhile, their choice
-        # stands: writing now would put the old account back.
-        if token_version(token_path) == before:
-            _write_token(token_path, creds)
+        # stands: neither write the old account back nor act as it. What is left is the moment
+        # between this check and the write, too short to be worth a lock between programs.
+        if token_version(token_path) != before:
+            _one_try_fewer(_tries)
+            return load_cached_credentials(token_path, required, _tries=_tries - 1)
+        _write_token(token_path, creds)
         return creds
     raise AuthError(
         "cached credentials are invalid and cannot be refreshed. " + SIGN_IN_AGAIN)

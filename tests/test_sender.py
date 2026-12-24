@@ -27,6 +27,7 @@ WRITTEN = [("DKIM-Signature", "v=1; a=rsa-sha256; d=shop.example; s=s1; b=x"),
 def _mail(results=GOOD, written=WRITTEN, top=()):
     added = [("Delivered-To", "me@example.com"), ("Received", "by 2002:a05:6214::1 with SMTP id z"),
              ("X-Received", "by 2002:a17:902::1"), ("ARC-Seal", "i=1"), *top,
+             *([("ARC-Authentication-Results", f"i=1; {results}")] if results else []),
              ("Return-Path", "<bounce@out.shop.example>"), ARRIVED, ("Received-SPF", "pass")]
     if results:
         added.append(("Authentication-Results", results))
@@ -42,31 +43,40 @@ def test_a_genuine_message():
         ("pass", "shop.example", True, "s1")]
     assert (got.dmarc.result, got.dmarc.domain, got.dmarc.detail) == (
         "pass", "shop.example", "reject")
-    assert got.arc == "pass" and got.source == GOOD
+    assert got.arc == "pass" and got.source == f"i=1; {GOOD}"
     assert got.claimed_signers == ["shop.example"] and got.warnings == []
 
 
 FORGED = ("Authentication-Results", GOOD)
+FORGED_ARC = ("ARC-Authentication-Results", f"i=1; {GOOD}")
 
 
 @pytest.mark.parametrize("headers", [
     # Google recorded nothing, and the sender wrote their own "pass".
     _mail(results=None, written=[("Subject", "x"), FORGED, *WRITTEN]),
-    # ...directly below Google's part, after a made-up earlier hop.
+    # ...directly below Google's part.
+    _mail(results=None, written=[FORGED, *WRITTEN]),
+    _mail(results=None, written=[FORGED_ARC, FORGED, *WRITTEN]),
+    # ...after a made-up earlier hop.
     _mail(results=None, written=[ARRIVED, FORGED, *WRITTEN]),
     # Mail written inside the organization never passes through mx.google.com.
     [{"name": n, "value": v} for n, v in [
         ("Delivered-To", "me@example.com"), ("Received", "by 2002:a05::1 with SMTP id z"),
         ("Received", "from 123 named unknown by gmailapi.google.com with HTTPREST"),
-        ARRIVED, FORGED, *WRITTEN]],
+        FORGED_ARC, ARRIVED, FORGED, *WRITTEN]],
+    # Only the copy a sender could have written.
+    [{"name": n, "value": v} for n, v in [ARRIVED, FORGED, *WRITTEN]],
+    [{"name": n, "value": v} for n, v in [("ARC-Authentication-Results", "x"), ARRIVED]],
+    [{"name": n, "value": v} for n, v in [("ARC-Authentication-Results", ""), ARRIVED]],
+    [{"name": n, "value": v} for n, v in [FORGED_ARC, ("Received", "by 2002:a05::1")]],
     # Results signed with another server's name.
     _mail(results=GOOD.replace("mx.google.com", "mx.google.com.evil.example")),
     _mail(results="(mx.google.com) evil.example; dmarc=pass header.from=shop.example"),
-    [{"name": "Received", "value": "from x by mx.google.com.evil.example"},
-     {"name": "Authentication-Results", "value": GOOD}],
+    [{"name": n, "value": v} for n, v in [
+        FORGED_ARC, ("Received", "from x by mx.google.com.evil.example"), FORGED]],
     # An arrival that only mentions Google in a comment.
-    [{"name": "Received", "value": "from x (by mx.google.com) by evil.example"},
-     {"name": "Authentication-Results", "value": GOOD}],
+    [{"name": n, "value": v} for n, v in [
+        FORGED_ARC, ("Received", "from x (by mx.google.com) by evil.example"), FORGED]],
     [{"name": "Authentication-Results", "value": GOOD}],
     [], None,
 ])
@@ -96,6 +106,8 @@ def test_googles_result_wins_over_one_planted_below_it():
     ("mx.google.com; dmarc=pass", "fail"),
     ("mx.google.com; dkim=pass header.i=@shop.example; dmarc = fail header.from = shop.example",
      "fail"),
+    ("mx.google.com; spf=pass smtp.mailfrom=a@example; dmarc=fail header.from=shop.example; "
+     "dmarc=none header.from=shop.example", "fail"),
     ('mx.google.com; dmarc=fail reason="a; dmarc=pass \\"x" header.from=shop.example', "fail"),
     ("mx.google.com; dkim=fail (odd \\) ; dkim=pass header.i=@shop.example ) header.i=@a.example",
      "none"),
@@ -105,26 +117,19 @@ def test_the_verdict(results, verdict):
     assert check_sender(_mail(results=results)).verdict == verdict
 
 
-@pytest.mark.parametrize("order", [1, -1])
-def test_a_second_header_from_google_counts_too(order):
-    first, second = [("Authentication-Results", f"mx.google.com; {r}") for r in (
-        "spf=pass smtp.mailfrom=a@shop.example; dmarc=pass header.from=shop.example",
-        "spf=fail smtp.mailfrom=a@shop.example; dmarc=fail header.from=shop.example")][::order]
-    got = check_sender(_mail(results=None, written=[first, second, *WRITTEN]))
-    assert (got.verdict, got.spf.result) == ("fail", "fail")
-
-
-def test_a_pass_planted_directly_after_googles_result_adds_nothing():
-    got = check_sender(_mail(results="mx.google.com; spf=none", written=[FORGED, *WRITTEN]))
-    assert got.verdict == "none" and got.dmarc is None and got.dkim == []
-
-
 def test_of_two_answers_in_one_header_the_worse_one_stands():
     got = check_sender(_mail(results=(
         "mx.google.com; spf=fail smtp.mailfrom=a@shop.example; "
         "spf=pass smtp.mailfrom=a@shop.example; dmarc=fail header.from=shop.example; "
         "dmarc=pass header.from=shop.example")))
     assert (got.verdict, got.spf.result, got.dmarc.result) == ("fail", "fail", "fail")
+
+
+def test_a_failure_wins_in_either_order():
+    got = check_sender(_mail(results=(
+        "mx.google.com; spf=pass smtp.mailfrom=a@shop.example; "
+        "dmarc=none header.from=shop.example; dmarc=fail header.from=shop.example")))
+    assert (got.verdict, got.dmarc.result) == ("fail", "fail")
 
 
 def test_forwarded_mail_with_the_headers_google_adds():
