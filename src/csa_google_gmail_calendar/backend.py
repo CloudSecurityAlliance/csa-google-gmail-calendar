@@ -1097,7 +1097,9 @@ class ApiBackend:
         return self.modify_message_labels(message_id=message_id, remove=["SPAM"], add=["INBOX"])
 
     def create_label(self, *, name: str) -> dict[str, Any]:
-        return self._mail(self._gmail.users().labels().create, body={"name": name})
+        return self._mail(self._gmail.users().labels().create, body={
+            # Google's description marks both as required. These are the ordinary values.
+            "name": name, "messageListVisibility": "show", "labelListVisibility": "labelShow"})
 
     # --- mail: outbound ----------------------------------------------------
 

@@ -11,7 +11,11 @@ draft showed as blank. Here nothing about Google is written by us:
 - **the arguments** come from the tool's own schema. `BY_NAME` holds only the values whose form a
   schema cannot say, such as a date.
 
-A tool added later is covered without editing this file.
+It proves that a tool can be reached, sends Google something well formed and copes with the answer.
+It does not prove that the tool asks for the right thing or reports it correctly: `trash_email`
+calling `untrash` would pass. The tests for each tool do that.
+
+A tool added later is picked up without editing this file, unless it needs a value for `BY_NAME`.
 """
 import base64
 import functools
@@ -45,8 +49,11 @@ BY_NAME = {
     "time_min": "2026-12-01T00:00:00Z", "time_max": "2026-12-02T00:00:00Z",
     "calendar_ids": ["primary"], "show_as": "free", "response": "accepted", "send_updates": "none",
 }
-#: Where refusing is the right answer: an event with only an id is not an invitation.
-REFUSED = {("respond_to_event", True): "it is not an invitation"}
+#: Where refusing is the right answer to an item with only an id: an event nobody was invited to,
+#: a message that doesn't say who sent it.
+REFUSED = {"respond_to_event": "it is not an invitation",
+           "reply": "no readable From", "reply_all": "nobody left to send to",
+           "draft_reply": "no readable From|nobody left to send to"}
 HEADERS = [{"name": n, "value": v} for n, v in (
     ("From", "a@example.com"), ("To", "me@example.com"), ("Subject", "Plan"),
     ("Message-ID", "<1@example.com>"))]
@@ -68,7 +75,9 @@ def _value(schema, schemas, only_ids, depth=0, name=""):
         if depth > 6:                       # a message part contains message parts
             return {}
         schema = schemas[schema["$ref"]]
-        if schema["id"] == "MessagePart" and "headers" in schema["properties"] and depth < 4:
+        if schema["id"] == "MessagePart" and only_ids:
+            return {"mimeType": "text/plain", "body": {"size": 0}}
+        if schema["id"] == "MessagePart" and depth < 4:
             text = base64.urlsafe_b64encode(b"Hello").decode()
             return {"mimeType": "text/plain", "headers": HEADERS, "body": {"data": text, "size": 5}}
     kind = schema["type"]
@@ -88,19 +97,22 @@ def _value(schema, schemas, only_ids, depth=0, name=""):
     return {"integer": 3, "number": 1.5, "boolean": True, "any": "x"}[kind]
 
 
-def _misfits(value, schema, schemas, where="body"):
-    """Where `value` is not what `schema` describes: an unknown field or the wrong type."""
+def _misfits(value, schema, schemas, method, where="body"):
+    """Where `value` is not what `schema` describes: an unknown field, the wrong type, or a field
+    Google says `method` needs."""
     schema = schemas[schema["$ref"]] if "$ref" in schema else schema
     kind = schema["type"]
     if kind == "object" and isinstance(value, dict):
         known, other = schema.get("properties", {}), schema.get("additionalProperties")
-        return [m for k, v in value.items() for m in (
-            _misfits(v, known.get(k) or other, schemas, f"{where}.{k}") if known.get(k) or other
+        missing = [f"{where}.{k} is missing" for k, v in known.items()
+                   if method in v.get("annotations", {}).get("required", []) and k not in value]
+        return missing + [m for k, v in value.items() for m in (
+            _misfits(v, known.get(k) or other, schemas, method, f"{where}.{k}") if known.get(k) or other
             else [f"{where}.{k} is not a field Google has"])]
     if kind == "array" and isinstance(value, list):
-        return [m for v in value for m in _misfits(v, schema["items"], schemas, where + "[]")]
+        return [m for v in value for m in _misfits(v, schema["items"], schemas, method, where + "[]")]
     expected = {"string": str, "integer": int, "boolean": bool, "number": (int, float)}.get(kind)
-    right = expected and isinstance(value, expected) and (kind == "boolean" or value is not True)
+    right = expected and isinstance(value, expected) and (kind == "boolean") == isinstance(value, bool)
     return [] if right else [f"{where} should be {kind}, not {type(value).__name__}"]
 
 
@@ -109,27 +121,27 @@ class _Google:
     """Google's client library over `specs/`, answering from `specs/`."""
 
     def __init__(self, only_ids):
-        self.only_ids, self.called = only_ids, []
+        self.only_ids, self.sent = only_ids, []
         self.gmail, self.calendar = (
             build_from_document(SPECS[name], http=self, requestBuilder=self._request)
             for name in SPECS)
 
     def _request(self, http, postproc, uri, method="GET", body=None, headers=None, methodId=None,
                  resumable=None):
-        self.called.append(methodId)
         spec, schemas = METHODS[methodId]
         if body is not None:
-            assert not (wrong := _misfits(json.loads(body), spec["request"], schemas)), wrong
+            assert not (wrong := _misfits(json.loads(body), spec["request"], schemas, methodId)), wrong
         answer = _value(spec["response"], schemas, self.only_ids) if "response" in spec else None
-        return HttpRequest(_Answer(answer), postproc, uri, method=method, body=body,
+        return HttpRequest(_Answer(answer, self.sent, methodId), postproc, uri, method=method, body=body,
                            headers=headers, methodId=methodId, resumable=resumable)
 
 
 class _Answer:
-    def __init__(self, answer):
-        self._answer = answer
+    def __init__(self, answer, sent, method):
+        self._answer, self._sent, self._method = answer, sent, method
 
     def request(self, *args, **kwargs):
+        self._sent.append(self._method)         # sent, not only built
         if self._answer is None:
             return httplib2.Response({"status": "204"}), b""
         return httplib2.Response({"status": "200"}), json.dumps(self._answer).encode()
@@ -144,7 +156,7 @@ def _arguments(tool, optional_too):
         if name in BY_NAME:
             return BY_NAME[name]
         kinds = [s.get("type") for s in schema.get("anyOf", [schema])]
-        return {"string": f"some-{name}", "integer": 3, "boolean": True}[kinds[0]]
+        return {"string": f"some-{name}", "integer": 3, "boolean": True, "array": ["some"]}[kinds[0]]
     return {k: value(k, v) for k, v in tool.parameters.get("properties", {}).items()
             if optional_too or k in tool.parameters.get("required", [])}
 
@@ -158,7 +170,7 @@ def test_every_tool_works_against_googles_own_description(tool, optional_too, on
     (tmp_path / "in").mkdir()
     (tmp_path / "out" / "note.txt").write_text("hi", encoding="utf-8")
     google = _Google(only_ids)
-    google.called.clear()
+    google.sent.clear()
     server = create_server(
         PolicyBackend(ApiBackend(google.gmail, google.calendar), EVERYTHING), EVERYTHING,
         attach_policy=AttachmentPolicy(str(tmp_path / "out")),
@@ -166,18 +178,22 @@ def test_every_tool_works_against_googles_own_description(tool, optional_too, on
 
     async def run():
         return await server.call_tool(tool.name, _arguments(tool, optional_too))
-    if reason := REFUSED.get((tool.name, only_ids)):
+    if only_ids and (reason := REFUSED.get(tool.name)):
         with pytest.raises(ToolError, match=reason):
             anyio.run(run)
     else:
         assert anyio.run(run).structured_content is not None
-    assert google.called
+    assert google.sent
 
 
 @pytest.mark.parametrize("tool", [t for t in _tools() if t.name in LOCAL], ids=lambda t: t.name)
 def test_every_local_tool_can_be_reached(tool, tmp_path, monkeypatch):
     monkeypatch.setenv("CSA_GGC_TOKEN_PATH", str(tmp_path / "token.json"))
-    monkeypatch.setenv("CSA_GGC_CLIENT_SECRETS", str(tmp_path / "none.json"))
+    monkeypatch.delenv("CSA_GGC_CLIENT_SECRETS", raising=False)
+
+    def offline(*args, **kwargs):
+        raise OSError("no network in tests")
+    monkeypatch.setattr("urllib.request.urlopen", offline)      # report_a_problem asks PyPI
 
     async def run():
         return await create_server(None, EVERYTHING).call_tool(tool.name, {})

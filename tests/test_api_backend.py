@@ -602,7 +602,8 @@ def test_create_label_passes_the_name():
     rec = []
     ApiBackend(_Chain(rec), _Chain([])).create_label(name="Work")
     name, kwargs, _ = rec[0]
-    assert name == "users.labels.create" and kwargs["body"] == {"name": "Work"}
+    assert name == "users.labels.create" and kwargs["body"] == {
+        "name": "Work", "messageListVisibility": "show", "labelListVisibility": "labelShow"}
 
 
 # --- mail outbound not yet exercised at this seam ------------------------------------------

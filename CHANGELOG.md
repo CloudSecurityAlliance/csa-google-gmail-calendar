@@ -7,8 +7,8 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [0.6.0] - 2026-12-24
 
-Nobody has to sign in again. **None of the new or changed tools has been run against a real Google account yet**; they are
-tested against Google's published description of its API.
+Nobody has to sign in again. **None of the new or changed tools has been run against a real Google account yet.** The
+ones that call Google are tested against its published description of the API.
 
 ### Added
 - **A weekly check of Google's published API documents** (#58): `scripts/api_review.py` and
@@ -49,6 +49,7 @@ tested against Google's published description of its API.
 - **Replies carry the whole chain of `References`**, so other mail programs keep the conversation together.
 - **More hidden characters are made visible** (#63): invisible tag characters, a second set of control codes,
   and a bare carriage return.
+- **`create_label` sends the two visibility settings Google marks as required.**
 - **`report_a_problem` no longer fails when PyPI's answer is cut off** (#63).
 
 ### Changed
