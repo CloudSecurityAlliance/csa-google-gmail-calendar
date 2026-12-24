@@ -1,7 +1,8 @@
 # Set up csa-google-gmail-calendar in your AI app
 
 The server runs on your own computer and works as **you**: you sign in to Google in a browser, and it can then reach your
-own mail and calendar. Set it up once per AI app; the apps on one computer share one sign-in.
+own mail and calendar. Set it up once per AI app (the Antigravity CLI and app count as one: they share their settings). The
+apps on one computer share one sign-in.
 
 **By default it can send mail and change your calendar.** To start with reading only, see step 3.
 
@@ -54,15 +55,18 @@ Put the sign-in file where the server looks for it:
 | You want | Setting |
 |---|---|
 | Read only | `CSA_GGC_CAPABILITIES=mail.read,calendar.read` |
-| Read, write and send, but never delete permanently | None: this is the default |
+| Read, write and send. The only things it can delete for good are your unsent drafts | None: this is the default |
 | Something else | See [Capabilities](../README.md#capabilities) |
 
 Sign in **with the same setting** you will give your app, because Google asks for only the permissions that setting needs.
 
 | | Default | Read only |
 |---|---|---|
-| macOS | `csa-google-gmail-calendar login` | `CSA_GGC_CAPABILITIES=mail.read,calendar.read csa-google-gmail-calendar login` |
-| Windows PowerShell | `csa-google-gmail-calendar login` | `$env:CSA_GGC_CAPABILITIES="mail.read,calendar.read"; csa-google-gmail-calendar login` |
+| macOS | `csa-google-gmail-calendar login` | `CSA_GGC_CAPABILITIES=mail.read,calendar.read csa-google-gmail-calendar login --force` |
+| Windows PowerShell | `csa-google-gmail-calendar login` | `$env:CSA_GGC_CAPABILITIES="mail.read,calendar.read"; csa-google-gmail-calendar login --force` |
+
+`--force` matters if you signed in before: without it, an earlier sign-in with wider permissions is kept and used. If some
+of your apps read only and others don't, sign in with the default; each app is still held to its own setting.
 
 A browser opens. Check the account and the permissions before you agree. The sign-in is saved as `token.json` in the same
 folder as the file from step 2. **Anyone who has that file can use your mailbox**, so don't copy or share it.
@@ -128,9 +132,10 @@ Ask your AI app, one line at a time. None of these changes anything:
 
 ## 6. Sending files (optional)
 
-The server attaches files only from one folder, `CSA-Uploads` in your home folder. It never makes that folder: **creating
-it is how you turn this on.** Downloaded attachments go to your Downloads folder. The two must stay separate, so that a
-file somebody sent you can't be sent on by mistake.
+The server attaches files only from one folder: `CSA-Uploads` in your home folder, unless `CSA_GGC_ATTACH_DIR` names
+another. It never makes that folder: **creating it is how you turn this on.** Downloaded attachments go to your Downloads
+folder, or to `CSA_GGC_DOWNLOAD_DIR`. The two must stay separate, so that a file somebody sent you can't be sent on by
+mistake. `describe_configuration` shows the folders in use.
 
 ## 7. Update
 
@@ -146,7 +151,7 @@ Then restart the AI app. Your settings and sign-in stay as they are.
 |---|---|
 | The server isn't listed | Use the full path from step 2, and restart the app completely |
 | "Not authorized", or a missing permission | Run the `login` command from step 3 again, with `--force` at the end |
-| The wrong account | Ask for `logout`, then sign in again and choose the right one |
+| The wrong account | Ask for `logout`, then sign in again and choose the right one. This changes the account for every app on the computer. To use two accounts, give one app its own `CSA_GGC_TOKEN_PATH`, and use the same setting when you sign in for it |
 | A tool is missing | Ask for `describe_configuration`; it says what is hidden and why |
 | Google refuses the sign-in, or `SERVICE_DISABLED` | See [If something goes wrong](../README.md#if-something-goes-wrong) |
 | "Not known whether this was done" | Look in Gmail or Calendar before trying again |
