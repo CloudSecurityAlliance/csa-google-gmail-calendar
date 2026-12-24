@@ -20,13 +20,13 @@ import base64
 import copy
 import email
 import email.policy
-import http.client
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from email.message import Message
 from typing import Any, Protocol
 
+import google_auth_httplib2
 import httplib2
 from google.auth import exceptions as google_auth_exc
 from google.auth.credentials import Credentials
@@ -34,6 +34,7 @@ from googleapiclient import discovery
 from googleapiclient.errors import HttpError
 
 from ._mime import upload_strategy
+from ._transport import SendOnceHttp
 from .auth import SIGN_IN_AGAIN
 from .exceptions import (
     AccessError,
@@ -48,8 +49,8 @@ from .exceptions import (
 
 #: Google's own default page for `users.history.list`.
 HISTORY_PAGE = 100
-#: 5,000 calendars. A stop for an answer that never ends, not a limit anyone should meet.
-_MAX_CALENDAR_PAGES = 20
+#: 25,000 calendars. A stop for an answer that never ends, not a limit anyone should meet.
+_MAX_CALENDAR_PAGES = 100
 
 
 class Backend(Protocol):
@@ -74,7 +75,7 @@ class Backend(Protocol):
     # once something depends on the old shape.
     def list_drafts(self, *, limit: int = 25,
                     page_token: str | None = None) -> dict[str, Any]: ...
-    def get_draft(self, *, draft_id: str) -> dict[str, Any]: ...
+    def get_draft(self, *, draft_id: str, fmt: str = "full") -> dict[str, Any]: ...
     def list_history(self, *, start_history_id: str,
                      page_token: str | None = None) -> dict[str, Any]: ...
     def get_profile(self) -> dict[str, Any]: ...
@@ -212,37 +213,45 @@ def _message_haystack(message: dict[str, Any]) -> str:
     return " ".join(parts).lower()
 
 
-def _part_resource(part: Message, ids: list[int]) -> dict[str, Any]:
-    """One part of a parsed message in the shape Gmail returns it."""
+def _part_resource(part: Message, stored: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """One part of a parsed message in the shape Gmail returns it. An attachment's bytes go into
+    `stored`, under the id the part names."""
     resource: dict[str, Any] = {
         "mimeType": part.get_content_type(), "filename": part.get_filename() or "",
         "headers": [{"name": k, "value": str(v)} for k, v in part.items()]}
     if part.is_multipart():
         children = part.get_payload()
-        resource["parts"] = [_part_resource(c, ids) for c in children if isinstance(c, Message)]
+        resource["parts"] = [_part_resource(c, stored) for c in children if isinstance(c, Message)]
         resource["body"] = {"size": 0}
         return resource
     content = part.get_payload(decode=True)
     data = content if isinstance(content, bytes) else b""
     resource["body"] = {"size": len(data)}
+    encoded = base64.urlsafe_b64encode(data).decode().rstrip("=")
     if resource["filename"]:
-        ids.append(len(ids) + 1)
-        resource["body"]["attachmentId"] = f"att{ids[-1]}"
+        attachment_id = f"stored-attachment-{len(stored) + 1}"
+        stored[attachment_id] = {"size": len(data), "data": encoded}
+        resource["body"]["attachmentId"] = attachment_id
     else:
-        resource["body"]["data"] = base64.urlsafe_b64encode(data).decode().rstrip("=")
+        resource["body"]["data"] = encoded
     return resource
 
 
-def _payload_of(raw: str) -> dict[str, Any]:
+def _payload_of(raw: str, stored: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """What Gmail stores for a `raw` message: it hands back a parsed `payload`, never `raw`,
     unless asked for the raw format (#49)."""
     message = email.message_from_bytes(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)),
                                        policy=email.policy.default)
-    return _part_resource(message, [])
+    return _part_resource(message, stored)
 
 
-def _without_raw(message: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in copy.deepcopy(message).items() if k != "raw"}
+def _as_format(message: dict[str, Any], fmt: str) -> dict[str, Any]:
+    """A stored message as Gmail returns it: never `raw`, and for `metadata` no body either."""
+    out = {k: v for k, v in copy.deepcopy(message).items() if k != "raw"}
+    if fmt == "metadata":
+        payload = out.get("payload") or {}
+        out["payload"] = {k: payload[k] for k in ("mimeType", "headers") if k in payload}
+    return out
 
 
 class FakeBackend:
@@ -320,11 +329,7 @@ class FakeBackend:
         found = self.messages.get(message_id) or drafts.get(message_id)
         if found is None:
             raise NotFoundError(message_id)
-        message = _without_raw(found)
-        if fmt == "metadata":       # headers and no body, as Gmail answers it
-            payload = message.get("payload") or {}
-            message["payload"] = {k: payload[k] for k in ("mimeType", "headers") if k in payload}
-        return message
+        return _as_format(found, fmt)
 
     def _thread_messages(self, thread_id: str) -> list[dict[str, Any]]:
         return [m for m in self.messages.values() if m.get("threadId") == thread_id]
@@ -380,11 +385,11 @@ class FakeBackend:
             result["nextPageToken"] = str(offset + limit)
         return result
 
-    def get_draft(self, *, draft_id: str) -> dict[str, Any]:
+    def get_draft(self, *, draft_id: str, fmt: str = "full") -> dict[str, Any]:
         if draft_id not in self.drafts:
             raise NotFoundError(draft_id)
         draft = self.drafts[draft_id]
-        return {"id": draft["id"], "message": _without_raw(draft["message"])}
+        return {"id": draft["id"], "message": _as_format(draft["message"], fmt)}
 
     def list_history(self, *, start_history_id: str,
                      page_token: str | None = None) -> dict[str, Any]:
@@ -441,7 +446,7 @@ class FakeBackend:
     def _draft_message(self, raw: str, thread_id: str | None) -> dict[str, Any]:
         message_id = self._next_id("msg")
         return {"id": message_id, "threadId": thread_id or message_id, "labelIds": ["DRAFT"],
-                "raw": raw, "payload": _payload_of(raw)}
+                "raw": raw, "payload": _payload_of(raw, self.attachments)}
 
     def _draft_reference(self, draft_id: str) -> dict[str, Any]:
         """What Gmail returns for a draft it saved: ids and labels, not the content."""
@@ -541,7 +546,7 @@ class FakeBackend:
         # message's id - matching Gmail's own documented behaviour for a new conversation.
         resolved_thread_id = thread_id or message_id
         message = {"id": message_id, "threadId": resolved_thread_id,
-                   "labelIds": ["SENT"], "raw": raw, "payload": _payload_of(raw)}
+                   "labelIds": ["SENT"], "raw": raw, "payload": _payload_of(raw, self.attachments)}
         self.messages[message_id] = message
         self.threads.setdefault(resolved_thread_id, {})
         self.sent.append(copy.deepcopy(message))
@@ -849,7 +854,7 @@ def _execute(request: Any, *, changes: bool | None = None) -> Any:
     if changes is None:
         changes = request.method != "GET"
     try:
-        return request.execute()
+        answer = request.execute()
     except HttpError as e:
         raise _map_http_error(e, changes=changes) from e
     except google_auth_exc.RefreshError as e:
@@ -857,10 +862,18 @@ def _execute(request: Any, *, changes: bool | None = None) -> Any:
     except _NEVER_SENT as e:
         raise ApiError(f"could not reach Google ({type(e).__name__}); nothing was changed. "
                        f"Check the connection, then try again") from e
-    except (OSError, httplib2.HttpLib2Error, http.client.HTTPException) as e:
-        what = f"the connection to Google was lost ({type(e).__name__})"
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        what = f"Google's answer could not be read ({type(e).__name__})"
+    except Exception as e:
+        # Everything, because nothing of ours runs inside `execute`: a lost connection, a
+        # timeout, a cut-off or undecodable answer. The libraries have no common base class
+        # for these, and one left out would reach the user with no explanation.
+        what = f"no usable answer came back from Google ({type(e).__name__})"
+    else:
+        if isinstance(answer, dict):
+            return answer
+        if not answer:
+            return {}           # nothing to say, which is how some changes succeed
+        # The client library hands back text it could not parse instead of raising.
+        what = "Google's answer was not in the expected form"
     if changes:
         raise OutcomeUnknownError(f"{what}. {_MAYBE_DONE}")
     raise ApiError(f"{what}. Trying again may work")
@@ -928,9 +941,10 @@ class ApiBackend:
 
     @classmethod
     def from_credentials(cls, credentials: Credentials) -> ApiBackend:
-        gmail_service = discovery.build("gmail", "v1", credentials=credentials)
-        calendar_service = discovery.build("calendar", "v3", credentials=credentials)
-        return cls(gmail_service, calendar_service)
+        def build(name: str, version: str) -> Any:
+            http = google_auth_httplib2.AuthorizedHttp(credentials, http=SendOnceHttp())
+            return discovery.build(name, version, http=http)
+        return cls(build("gmail", "v1"), build("calendar", "v3"))
 
     def _mail(self, method: Callable[..., Any], **kwargs: Any) -> Any:
         """`method` is a bound Gmail discovery resource method (e.g.
@@ -989,8 +1003,8 @@ class ApiBackend:
             kwargs["pageToken"] = page_token
         return self._mail(self._gmail.users().drafts().list, **kwargs)
 
-    def get_draft(self, *, draft_id: str) -> dict[str, Any]:
-        return self._mail(self._gmail.users().drafts().get, id=draft_id)
+    def get_draft(self, *, draft_id: str, fmt: str = "full") -> dict[str, Any]:
+        return self._mail(self._gmail.users().drafts().get, id=draft_id, format=fmt)
 
     def list_history(self, *, start_history_id: str,
                      page_token: str | None = None) -> dict[str, Any]:

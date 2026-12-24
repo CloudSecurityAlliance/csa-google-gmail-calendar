@@ -2,6 +2,7 @@ import pytest
 from googleapiclient.errors import HttpError
 
 from csa_google_gmail_calendar._mime import SIMPLE_UPLOAD_LIMIT
+from csa_google_gmail_calendar._transport import SendOnceHttp
 from csa_google_gmail_calendar.backend import ApiBackend, FakeBackend
 from csa_google_gmail_calendar.exceptions import (
     AccessError,
@@ -431,8 +432,9 @@ def test_from_credentials_builds_both_discovery_services(monkeypatch):
 
     calls = []
 
-    def fake_build(service_name, version, credentials=None):
-        calls.append((service_name, version, credentials))
+    def fake_build(service_name, version, http):
+        assert isinstance(http.http, SendOnceHttp)
+        calls.append((service_name, version, http.credentials))
         return f"{service_name}-{version}-service"
 
     monkeypatch.setattr(backend_mod.discovery, "build", fake_build)

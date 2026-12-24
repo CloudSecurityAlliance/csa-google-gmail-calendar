@@ -297,7 +297,7 @@ capability gating (the auth-lifecycle and configuration-surface tools).
 | `get_profile` | mail.read | yes |  | This account's own mailbox summary: its address, total message and thread |
 | `get_thread` | mail.read | yes | yes | A conversation's messages, as SUMMARIES (sender, subject, date, snippet, labels) |
 | `list_calendars` | calendar.read |  | yes | Every calendar this account can see - its own primary calendar, plus any other |
-| `list_drafts` | mail.read | yes | yes | List unsent drafts - subject, to, cc and Google's short snippet each, never the |
+| `list_drafts` | mail.read | yes | yes | List unsent drafts - subject, to, cc and Google's short snippet (when it sends one) each, never the |
 | `list_events` | calendar.read |  | yes | List events on one calendar, optionally bounded to a time window and/or filtered |
 | `list_history` | mail.read | yes |  | What changed in this mailbox since a known point - message adds/removes and |
 | `list_labels` | mail.read | yes | yes | Every label on this account, system (`INBOX`, `UNREAD`, `SPAM`, `TRASH`, ...) |
@@ -308,7 +308,7 @@ capability gating (the auth-lifecycle and configuration-surface tools).
 | `mark_unread` | mail.write | yes |  | Add the `UNREAD` label back to one message. Reverse with `mark_read`. |
 | `modify_message_labels` | mail.write | yes |  | Add and/or remove label IDs on one message - Gmail's one general-purpose |
 | `modify_thread_labels` | mail.write | yes |  | Same as `modify_message_labels`, applied to every message in a thread at once. |
-| `reply` | mail.send | yes |  | Reply to the ORIGINAL SENDER ONLY - never the other recipients of the original |
+| `reply` | mail.send | yes |  | Reply to the ORIGINAL SENDER ONLY, at their `Reply-To` address when the |
 | `reply_all` | mail.send | yes |  | Reply to the original sender AND every other original recipient - the set is |
 | `report_a_problem` | - | yes | yes | Assemble a bug report for this server: version, OS, Python, and the active |
 | `reschedule_event` | calendar.write |  |  | Move an event to a new start/end time. This is ALL this tool does - it cannot |

@@ -65,6 +65,7 @@ from ..policy import PolicyBackend
 from . import _logging
 from ._config import Settings, policy_from_env, settings_from_env, startup_warnings
 from ._flavours import flavour_from_env
+from ._tools._base import CURRENT_CALL
 from .server import create_server
 
 
@@ -84,15 +85,22 @@ class _LazyApiBackend:
     def _resolve(self) -> ApiBackend:
         # Keyed on the token file, not built once: after a new sign-in, or as another account,
         # a thread that kept its first client would go on using the old one (#63).
-        token = self._token_version()
+        # Looked at once per tool call, so one call never reads as one account and sends as
+        # another.
         inner = getattr(self._local, "inner", None)
+        call = CURRENT_CALL.get()
+        if inner is not None and call is not None and call is self._local.call:
+            return inner
+        # Read BEFORE loading: if somebody signs in meanwhile, the next call sees a newer file
+        # and loads it. The other way round would file the old account under the new version.
+        token = self._token_version()
         if inner is None or token != self._local.token:
             creds = auth_mod.load_cached_credentials(
                 self._settings.token_path, self._settings.required_scopes)
             inner = ApiBackend.from_credentials(creds)
             self._local.inner = inner
-            # Read again: loading an expired sign-in refreshes it and rewrites the file.
-            self._local.token = self._token_version()
+            self._local.token = token
+        self._local.call = call
         return inner
 
     def _token_version(self) -> tuple[int, int, int] | None:

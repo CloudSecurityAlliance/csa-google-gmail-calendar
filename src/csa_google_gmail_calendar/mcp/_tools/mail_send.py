@@ -56,32 +56,40 @@ def compose_reply(backend: Backend, message_id: str, *, everyone: bool) -> Reply
     reviewed as a draft goes to the same people as one sent directly."""
     message = backend.get_message(message_id=message_id, fmt="metadata")
     headers = (message.get("payload") or {}).get("headers") or []
-    sender = email.utils.parseaddr(header(headers, "From"))[1]
+    # `Reply-To` is where the sender asked for answers: a help desk's case address, say.
+    answer_to = [a for _, a in email.utils.getaddresses([header(headers, "Reply-To")]) if a]
+    sender = answer_to or [a for _, a in email.utils.getaddresses([header(headers, "From")])
+                           if a][:1]
     cc: list[str] = []
     if everyone:
         me = (backend.get_profile().get("emailAddress") or "").strip().lower()
         seen = {me}
 
-        def new(name: str) -> list[str]:
+        def new(addresses: list[str]) -> list[str]:
             found = []
-            for _, address in email.utils.getaddresses([header(headers, name)]):
+            for address in addresses:
                 key = address.strip().lower()
                 if key and key not in seen:
                     seen.add(key)
                     found.append(address)
             return found
 
-        to = [*new("From"), *new("To")]
-        cc = new("Cc")
+        def named(name: str) -> list[str]:
+            return [a for _, a in email.utils.getaddresses([header(headers, name)])]
+
+        to = [*new(sender), *new(named("To"))]
+        cc = new(named("Cc"))
+        if not to:
+            to, cc = cc, []         # only the people copied are left
         if not to:
             raise PolicyError(
                 "reply_all has nobody left to send to once your own address "
                 f"({me or 'unknown'}) is excluded from the original message's "
                 "From/To/Cc - it would otherwise send a reply to nobody but yourself")
     elif sender:
-        to = [sender]
+        to = sender
     else:
-        raise PolicyError(f"message {message_id!r} has no readable From address to reply to")
+        raise PolicyError(f"message {message_id!r} has no readable From or Reply-To address to reply to")
     return Reply(to=to, cc=cc or None, subject=ensure_re_prefix(header(headers, "Subject")),
                  thread_id=message.get("threadId", message_id),
                  threading=threading_headers(headers))
@@ -119,7 +127,9 @@ def register_mail_send_tools(app: MCPServer, backend: Backend, policy_obj: polic
         @tool(app, annotations=WRITE)
         def reply(message_id: str, body: str,
                  attachments: list[str] | None = None) -> dict[str, object]:
-            """Reply to the ORIGINAL SENDER ONLY - never the other recipients of the original
+            """Reply to the ORIGINAL SENDER ONLY, at their `Reply-To` address when the
+            message gives one (`get_message` shows it, and it can differ from From: check it on
+            an unexpected message) - never the other recipients of the original
             message. If you mean to keep everyone who was on the original (its To and Cc, minus
             yourself) on the reply, use `reply_all` instead; choosing the wrong one of these
             two tools is exactly the mistake that makes a private reply public or drops people
@@ -141,9 +151,9 @@ def register_mail_send_tools(app: MCPServer, backend: Backend, policy_obj: polic
         def reply_all(message_id: str, body: str,
                      attachments: list[str] | None = None) -> dict[str, object]:
             """Reply to the original sender AND every other original recipient - the set is
-            exactly `{From} ∪ {To} ∪ {Cc}`, minus your OWN address (read from `get_profile`),
-            deduplicated case-insensitively. You are never added as a recipient of your own
-            reply, even if you were on the original To/Cc.
+            exactly `{Reply-To, or else From} ∪ {To} ∪ {Cc}`, minus your OWN main address (read
+            from `get_profile`), deduplicated case-insensitively. An alias of yours is not
+            recognised, so a message sent to one gets you a copy of your own reply.
 
             Use `reply` instead when you mean to answer only the original sender - reply_all
             is the tool for keeping a group conversation intact, and using it when a private

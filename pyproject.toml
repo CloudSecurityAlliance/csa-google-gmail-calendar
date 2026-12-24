@@ -50,8 +50,10 @@ classifiers = [
 dependencies = [
     "google-api-python-client>=2.0",
     "google-auth>=2.0",
-    # What google-api-python-client sends requests with; imported here for its error types.
+    # What google-api-python-client sends requests with, and how it signs them. `_transport.py`
+    # stops the first from sending a change twice.
     "httplib2>=0.19",
+    "google-auth-httplib2>=0.1",
     "google-auth-oauthlib>=1.0",
     # Declared even though it arrives transitively (google-auth-oauthlib -> requests-oauthlib),
     # because a transitive dependency we name no floor on is one we cannot bound: CVE-2022-36087
@@ -139,7 +141,7 @@ check_untyped_defs = true
 # The google-api-python-client / google-auth stack ships no type stubs. Nor do markdownify
 # or bs4.
 [[tool.mypy.overrides]]
-module = ["googleapiclient.*", "google.*", "google_auth_oauthlib.*", "httplib2.*",
+module = ["googleapiclient.*", "google.*", "google_auth_oauthlib.*", "httplib2.*", "google_auth_httplib2.*",
           "markdownify.*", "bs4.*"]
 ignore_missing_imports = true
 

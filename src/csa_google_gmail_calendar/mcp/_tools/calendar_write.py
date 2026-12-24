@@ -176,7 +176,8 @@ def register_calendar_write_tools(app: MCPServer, backend: Backend,
             `{"method": "email" | "popup", "minutes": 0-40320}`; `[]` turns them off, and leaving
             it out goes back to the calendar's defaults.
 
-            Nothing else about the event changes, nobody is notified, and it is refused if the
+            Nothing else about the event changes, nobody is notified unless you change
+            `send_updates`, and it is refused if the
             event was edited at the same moment. For a repeating event, the id of one repeat
             changes that repeat only."""
             return Calendar(backend).change(
@@ -190,7 +191,8 @@ def register_calendar_write_tools(app: MCPServer, backend: Backend,
             """Show an event as `busy` (it blocks the time) or `free` (it does not: a marker or
             a reminder). This is what `find_free_time` and other people's scheduling see.
 
-            Nothing else about the event changes, nobody is notified, and it is refused if the
+            Nothing else about the event changes, nobody is notified unless you change
+            `send_updates`, and it is refused if the
             event was edited at the same moment. For a repeating event, the id of one repeat
             changes that repeat only."""
             return Calendar(backend).change(

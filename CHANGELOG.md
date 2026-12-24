@@ -27,6 +27,10 @@ All notable changes to this project are documented here. Format loosely follows
 - **`list_calendars` returned only the first 100 calendars.** It now reads every page (#63).
 - **A failed send said "a retry may succeed"** (#63), which could email people twice. After a server error or a
   lost connection the server now says the change may have been made, and to look first.
+- **One send could go out twice, with nobody told** (#63). The network library repeats any request whose
+  connection closes before an answer arrives. Changes are now sent once.
+- **Replies go to the `Reply-To` address when a message has one**, as in other mail programs. `get_message` now
+  returns it. `reply_all` also works when only copied people are left to answer.
 - **Lost connections and expired sign-ins had no explanation**, only "Error executing tool" (#63). Rate limits
   that Google reports as "403" no longer read as a permission problem.
 - **Signing in again, or as another account, takes effect at once** instead of after a restart (#63).

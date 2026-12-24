@@ -72,7 +72,7 @@ def register_mail_write_tools(app: MCPServer, backend: Backend, policy_obj: poli
             person to check. This is the safe way to answer mail: nothing is sent until
             `send_draft`, or until they press Send in Gmail.
 
-            Goes to the original sender only, exactly as `reply` would, or with
+            Goes to the original sender only (or their `Reply-To` address), exactly as `reply` would, or with
             `reply_to_everyone=true` to everyone on the original except this account, exactly
             as `reply_all` would. The subject and the conversation are set for you. Check the
             recipients with `get_draft`, and say who they are when you show the draft."""
@@ -91,7 +91,8 @@ def register_mail_write_tools(app: MCPServer, backend: Backend, policy_obj: poli
             complete message, not a delta on top of what was there (Gmail's own `drafts.update`
             works the same way: it replaces, it does not merge). Get the current content first
             with `get_draft(full_body=true)` if you need to keep parts of it, attachments
-            included. A draft that answers a message stays in its conversation."""
+            included. A draft that answers a message stays in its conversation,
+            unless this server is not allowed to read mail."""
             thread_id, threading = _conversation(draft_id)
             raw = _mime.build(to, subject, body, cc=cc, bcc=bcc, attachments=attachments,
                               attach_policy=attach_policy, html_body=html_body, **threading)

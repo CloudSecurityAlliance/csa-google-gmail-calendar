@@ -205,7 +205,7 @@ def register_mail_read_tools(app: MCPServer, backend: Backend, policy_obj: polic
     if policy_obj.allows("list_drafts"):
         @tool(app, annotations=READ)
         def list_drafts(limit: int = 25, page_token: str | None = None) -> ListDraftsOut:
-            """List unsent drafts - subject, to, cc and Google's short snippet each, never the
+            """List unsent drafts - subject, to, cc and Google's short snippet (when it sends one) each, never the
             full body, since listing every draft's whole content is rarely what "what drafts do
             I have" needs. `preview_available=false` means the draft was sent or deleted while
             this list was being made. Call `get_draft` for one draft's full content, `update_draft` to change it,

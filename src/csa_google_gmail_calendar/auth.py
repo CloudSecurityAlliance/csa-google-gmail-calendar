@@ -262,7 +262,7 @@ def needs_reconsent(granted: list[str], required: list[str]) -> bool:
 #: The two ways a person can sign in, in the order to try them. Shared, so that no message
 #: tells somebody to run something that is not a command (#54). `--force` because the cached
 #: token can look usable and still have been refused by Google.
-SIGN_IN_AGAIN = ("Call the `authenticate` tool, or run `csa-google-gmail-calendar login "
+SIGN_IN_AGAIN = ("Call the `authenticate` tool with force=true, or run `csa-google-gmail-calendar login "
                  "--force` in a terminal, then try again.")
 
 

@@ -71,6 +71,7 @@ class ParsedMessage:
     body_source: str  # "text/plain" | "text/html" | "none"
     attachments: list[AttachmentRef]
     label_ids: list[str]
+    reply_to: str = ""  # where an answer goes, when the sender asked for somewhere else
     bcc: str = ""       # only ever present on mail this account wrote
     transformations: list[str] = field(default_factory=list)
 
@@ -306,6 +307,16 @@ class Mail:
                 ))
                 continue
             mime_type = part.get("mimeType", "")
+            content = part.get("body") or {}
+            if part.get("filename") or (mime_type in _BODY_PREFERENCE and not content.get("data")
+                                        and content.get("attachmentId")):
+                # Gmail may store either kind of part either way round. Neither can be listed
+                # or shown here, so say it exists: a draft edited without it would lose it.
+                what = (f"an attachment named {part['filename']!r}" if part.get("filename")
+                        else f"a {mime_type} part")
+                decode_notes.append(f"{what} is part of this message and could not be read "
+                                    f"here; look at it in Gmail")
+                continue
             if mime_type in _BODY_PREFERENCE and mime_type not in body_candidates:
                 text, notes = _decode_body_part(
                     part.get("body") or {},
@@ -338,6 +349,7 @@ class Mail:
             sender=_header(headers, "From"),
             to=_header(headers, "To"),
             cc=_header(headers, "Cc"),
+            reply_to=_header(headers, "Reply-To"),
             bcc=_header(headers, "Bcc"),
             date=_header(headers, "Date"),
             body_markdown=body_markdown,

@@ -11,6 +11,8 @@ import email.policy
 import http.client
 import json
 import os
+import socket
+import threading
 
 import anyio
 import httplib2
@@ -20,6 +22,7 @@ from googleapiclient.errors import HttpError
 from mcp.server.mcpserver.exceptions import ToolError
 
 from csa_google_gmail_calendar import policy
+from csa_google_gmail_calendar._transport import SendOnceHttp, _Once
 from csa_google_gmail_calendar.backend import (
     HISTORY_PAGE,
     ApiBackend,
@@ -35,7 +38,14 @@ from csa_google_gmail_calendar.exceptions import (
     OutcomeUnknownError,
 )
 from csa_google_gmail_calendar.mcp import cli, create_server
+from csa_google_gmail_calendar.mcp._tools._base import CURRENT_CALL
 from csa_google_gmail_calendar.policy import PolicyBackend
+
+
+@pytest.fixture(autouse=True)
+def _outside_any_tool_call():
+    """A tool called directly by another test leaves its marker in this thread."""
+    CURRENT_CALL.set(None)
 
 
 def _call(backend, name, enabled=policy.DEFAULT_ENABLED, **arguments):
@@ -51,7 +61,8 @@ def _call(backend, name, enabled=policy.DEFAULT_ENABLED, **arguments):
 
 class _Request:
     def __init__(self, method, answer):
-        self.method, self._answer, self.headers = method, answer, {}
+        self.method, self._answer = method, answer
+        self.headers = {}
 
     def execute(self):
         if isinstance(self._answer, Exception):
@@ -71,10 +82,11 @@ class _Google:
 
         def call(**kwargs):
             if path in self._answers:
-                self.calls.append((path, kwargs))
                 answer = self._answers[path]
                 method = "GET" if name in ("list", "get", "getProfile") else "POST"
-                return _Request(method, answer(**kwargs) if callable(answer) else answer)
+                request = _Request(method, answer(**kwargs) if callable(answer) else answer)
+                self.calls.append((path, {**kwargs, "_headers": request.headers}))
+                return request
             assert any(k.startswith(path + ".") for k in self._answers), f"unexpected call: {path}"
             return _Google(self._answers, self.calls, path)
         return call
@@ -132,16 +144,20 @@ def test_a_draft_google_returned_without_content_says_so():
 
 def test_list_drafts_fetches_the_headers_google_leaves_out():
     gone = _error(404, "Not Found")
+    headers_only = {k: v for k, v in DRAFT_MESSAGE.items() if k != "payload"} | {
+        "id": "m10", "payload": {"headers": DRAFT_MESSAGE["payload"]["headers"]}}
     api, calls = _api({
         "users.drafts.list": {"resultSizeEstimate": 2, "drafts": [
             {"id": "d1", "message": {"id": "m9", "threadId": "t1"}},
             {"id": "d2", "message": {"id": "m8", "threadId": "t2"}}]},
-        "users.messages.get": lambda id, **_: DRAFT_MESSAGE if id == "m9" else gone})
+        "users.drafts.get": lambda id, **_: (
+            {"id": "d1", "message": headers_only} if id == "d1" else gone)})
     first, second = _call(api, "list_drafts")["drafts"]
     assert (first["subject"], first["to"], first["snippet"]) == ("Plan", "a@example.com", "Hello")
-    assert first["preview_available"] is True
+    # Saved again since the list was made: a new message id, the same draft.
+    assert first["preview_available"] is True and first["message_id"] == "m10"
     assert (second["id"], second["preview_available"]) == ("d2", False)
-    assert all(kw["format"] == "metadata" for path, kw in calls if path == "users.messages.get")
+    assert all(kw["format"] == "metadata" for path, kw in calls if path == "users.drafts.get")
 
 
 def _mailbox(**extra):
@@ -173,6 +189,29 @@ def test_draft_reply_is_the_reply_unsent(everyone, to, cc):
     direct = _sent(fake.sent[-1])
     for name in ("To", "Cc", "Subject", "In-Reply-To", "References"):
         assert direct[name] == written[name], name
+
+
+@pytest.mark.parametrize("everyone,to", [
+    (False, "case-42@support.example"),
+    (True, "case-42@support.example, kim@example.org"),
+])
+def test_a_reply_goes_where_the_sender_asked(everyone, to):
+    fake = _mailbox()
+    fake.profile = {"emailAddress": "me@example.com"}
+    fake.messages["m1"]["payload"]["headers"] += _headers(Reply_To="Desk <case-42@support.example>")
+    made = _call(fake, "draft_reply", message_id="m1", body="x", reply_to_everyone=everyone)
+    assert _sent(fake.drafts[made["id"]]["message"])["To"] == to
+    assert _call(fake, "get_message", message_id="m1")["reply_to"].endswith(
+        "<case-42@support.example>")
+
+
+def test_reply_all_when_only_the_people_copied_are_left():
+    fake = _mailbox()
+    fake.profile = {"emailAddress": "me@example.com"}
+    fake.messages["m1"]["payload"]["headers"] = _headers(
+        From="me@example.com", To="me@example.com", Cc="lee@example.org", Subject="x")
+    _call(fake, "reply_all", message_id="m1", body="x")
+    assert _sent(fake.sent[-1])["To"] == "lee@example.org" and _sent(fake.sent[-1])["Cc"] is None
 
 
 def test_editing_a_reply_draft_keeps_it_in_its_conversation():
@@ -215,9 +254,23 @@ def test_the_stand_in_stores_an_attachment_as_google_does():
                "--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n"
                "--b\r\nContent-Type: text/csv\r\nContent-Disposition: attachment; "
                "filename=a.csv\r\n\r\n1,2\r\n--b--\r\n")
-    text, attached = _payload_of(raw)["parts"]
+    stored = {}
+    text, attached = _payload_of(raw, stored)["parts"]
     assert "data" in text["body"] and "attachmentId" not in text["body"]
     assert attached["filename"] == "a.csv" and "data" not in attached["body"]
+    assert base64.urlsafe_b64decode(
+        stored[attached["body"]["attachmentId"]]["data"] + "==").strip() == b"1,2"
+
+
+def test_a_part_that_cannot_be_read_is_said_to_exist():
+    """Gmail may keep a named file inline, or a long text apart. Editing a draft without
+    knowing would lose it."""
+    message = {"id": "m1", "payload": {"mimeType": "multipart/mixed", "parts": [
+        {"mimeType": "text/plain", "body": {"attachmentId": "big", "size": 9}},
+        {"mimeType": "application/pdf", "filename": "plan.pdf", "body": {"data": "eA"}}]}}
+    api, _ = _api({"users.drafts.get": {"id": "d1", "message": message}})
+    notes = " ".join(_call(api, "get_draft", draft_id="d1")["transformations"])
+    assert "a text/plain part" in notes and "'plan.pdf'" in notes
 
 
 # --- listing without reading (#56) --------------------------------------------------------------
@@ -275,7 +328,7 @@ def test_a_calendar_list_that_never_ends_is_an_error_not_a_partial_answer():
     api, calls = _api({"calendarList.list": {"items": [{"id": "a"}], "nextPageToken": "again"}})
     with pytest.raises(ApiError, match="too many to list"):
         api.list_calendars()
-    assert len(calls) == 20
+    assert len(calls) == 100
 
 
 # --- repeating events, reminders, showing as free (#55, #35) ------------------------------------
@@ -347,6 +400,7 @@ def test_the_event_tools_send_the_etag_and_notify_nobody():
     path, sent = calls[-1]
     assert path == "events.patch"
     assert sent["body"] == {"transparency": "transparent"} and sent["sendUpdates"] == "none"
+    assert sent["_headers"] == {"If-Match": '"1"'}
 
 
 @pytest.mark.parametrize("show_as,stored", [("free", "transparent"), ("busy", "opaque")])
@@ -374,7 +428,12 @@ def _error(status, message, reason=None):
         {"error": {"message": message, "errors": errors}}).encode())
 
 
-_LOST = [_error(503, "Backend Error"), TimeoutError(), ConnectionResetError(),
+class _DecodeRatioError(Exception):
+    """As httplib2's own: no base class but Exception."""
+
+
+_LOST = [_DecodeRatioError(), "<html>Gateway error</html>", _error(503, "Backend Error"), TimeoutError(),
+         ConnectionResetError(),
          http.client.IncompleteRead(b""), httplib2.RedirectLimit("x", None, None),
          json.JSONDecodeError("x", "", 0)]
 
@@ -393,6 +452,11 @@ def test_a_read_that_failed_says_trying_again_may_work(failure):
     api, _ = _api({"users.labels.list": failure})
     with pytest.raises(ToolError, match="(?i)trying again may work"):
         _call(api, "list_labels")
+
+
+def test_a_change_google_answers_with_nothing_has_worked():
+    api, _ = _api({"users.drafts.delete": ""})
+    assert api.delete_draft(draft_id="d1") == {}
 
 
 def test_free_busy_is_a_read_although_it_is_a_post():
@@ -452,6 +516,108 @@ def test_a_new_sign_in_takes_effect_without_a_restart(tmp_path, monkeypatch):
     assert lazy._resolve() is before
     token.write_text("somebody else")
     assert lazy._resolve() == ["somebody else"]
+
+    # Within one tool call the account can't change; the next call sees the new one.
+    reset = CURRENT_CALL.set(object())
+    during = lazy._resolve()
+    token.write_text("a third person")
+    assert lazy._resolve() is during
+    CURRENT_CALL.set(object())
+    assert lazy._resolve() == ["a third person"]
+    CURRENT_CALL.reset(reset)
     os.unlink(token)
     with pytest.raises(FileNotFoundError):      # it asks again, rather than using the old one
         lazy._resolve()
+
+
+def test_somebody_signing_in_while_the_old_sign_in_loads(tmp_path, monkeypatch):
+    """The old account must not be filed as the new file's version, or it would be kept."""
+    token = tmp_path / "token.json"
+    token.write_text("alice")
+
+    def load(path, required):
+        found = token.read_text()
+        if found == "alice":
+            token.write_text("bob, meanwhile")
+        return found
+    monkeypatch.setattr("csa_google_gmail_calendar.auth.load_cached_credentials", load)
+    monkeypatch.setattr("csa_google_gmail_calendar.backend.ApiBackend.from_credentials",
+                        classmethod(lambda cls, creds: creds))
+
+    class _Settings:
+        token_path = str(token)
+        required_scopes: list[str] = []
+    lazy = cli._LazyApiBackend(_Settings())  # type: ignore[arg-type]
+    assert lazy._resolve() == "alice"
+    assert lazy._resolve() == "bob, meanwhile"
+
+
+# --- a change is sent once (#63) --------------------------------------------------------------------
+
+class _Server:
+    """A real local server that reads a request, then hangs up: no answer, or a good one."""
+
+    def __init__(self, answers):
+        self.received = []
+        self._answers = list(answers)
+        self._socket = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self._socket.getsockname()[1]}/"
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        for answer in self._answers:
+            conn, _ = self._socket.accept()
+            with conn:
+                request = conn.recv(65536)
+                while b"content-length: " in request.lower() and request.endswith(b"\r\n\r\n"):
+                    request += conn.recv(65536)     # the body can come separately
+                self.received.append(request.split(b" ")[0].decode())
+                if answer:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+        self._socket.close()
+
+
+def test_the_library_alone_would_send_it_twice():
+    """Why `SendOnceHttp` exists. If this ever fails, httplib2 has changed and it can go."""
+    server = _Server([False, True])
+    httplib2.Http(timeout=5).request(server.url, "POST", body="mail")
+    assert server.received == ["POST", "POST"]
+
+
+def test_a_send_whose_answer_is_lost_is_not_sent_again():
+    server = _Server([False, True])
+    with pytest.raises(ConnectionResetError):
+        SendOnceHttp().request(server.url, "POST", body="mail")
+    assert server.received == ["POST"]
+
+
+def test_a_read_is_still_repeated_and_a_second_change_uses_a_new_connection():
+    server = _Server([False, True, True, True])
+    http = SendOnceHttp()
+    assert http.request(server.url, "GET")[0].status == 200
+    assert http.request(server.url, "POST", body="a")[0].status == 200
+    assert http.request(server.url, "POST", body="b")[0].status == 200
+    assert server.received == ["GET", "GET", "POST", "POST"]
+
+
+def test_a_refused_connection_is_known_not_to_have_sent():
+    with socket.create_server(("127.0.0.1", 0)) as closed:
+        port = closed.getsockname()[1]
+    with pytest.raises(ConnectionRefusedError):
+        SendOnceHttp().request(f"http://127.0.0.1:{port}/", "POST", body="mail")
+
+
+def test_reconnecting_to_send_again_is_refused():
+    class _Conn:
+        sock = object()
+
+        def request(self, *args):
+            pass
+
+        def connect(self):
+            raise AssertionError("reconnected")
+    once = _Once(_Conn())
+    once.request("POST", "/")
+    for again in (once.connect, lambda: once.request("POST", "/")):
+        with pytest.raises(ConnectionResetError):
+            again()

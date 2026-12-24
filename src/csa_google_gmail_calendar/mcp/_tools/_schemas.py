@@ -130,6 +130,7 @@ class MessageOut(TypedDict):
     sender: str
     to: str
     cc: str
+    reply_to: str
     date: str
     body_markdown: str
     body_source: str
@@ -143,7 +144,8 @@ def message_out(parsed: ParsedMessage, *, full_body: bool) -> MessageOut:
     body, truncated = clip(parsed.body_markdown, full_body=full_body)
     return {
         "id": parsed.id, "thread_id": parsed.thread_id, "subject": parsed.subject,
-        "sender": parsed.sender, "to": parsed.to, "cc": parsed.cc, "date": parsed.date,
+        "sender": parsed.sender, "to": parsed.to, "cc": parsed.cc,
+        "reply_to": parsed.reply_to, "date": parsed.date,
         "body_markdown": body, "body_source": parsed.body_source,
         "body_truncated": truncated,
         "attachments": [attachment_ref_out(a) for a in parsed.attachments],
@@ -316,20 +318,20 @@ class ListDraftsOut(TypedDict):
 
 
 def list_drafts_out(raw: dict[str, Any], backend: Backend) -> ListDraftsOut:
-    """Google lists drafts as bare ids, so each one takes a small read of its headers."""
+    """Google lists drafts as bare ids, so each one takes a small read of its headers. By draft
+    id, because the message id changes whenever the draft is saved."""
     token = raw.get("nextPageToken")
     rows: list[DraftSummaryOut] = []
     for draft in raw.get("drafts", []):
         reference = draft.get("message") or {}
-        message_id = reference.get("id", "")
         try:
-            message = backend.get_message(message_id=message_id, fmt="metadata")
+            message = backend.get_draft(draft_id=draft["id"], fmt="metadata").get("message") or {}
         except NotFoundError:           # sent or deleted since the list was made
             message = {}
         headers = (message.get("payload") or {}).get("headers")
         rows.append({
-            "id": draft.get("id", ""), "message_id": message_id,
-            "thread_id": reference.get("threadId", ""),
+            "id": draft["id"], "message_id": message.get("id", reference.get("id", "")),
+            "thread_id": message.get("threadId", reference.get("threadId", "")),
             "subject": header(headers, "Subject"), "to": header(headers, "To"),
             "cc": header(headers, "Cc"), "snippet": message.get("snippet", ""),
             "preview_available": bool(message),

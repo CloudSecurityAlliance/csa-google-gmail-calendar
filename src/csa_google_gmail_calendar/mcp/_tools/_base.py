@@ -41,6 +41,7 @@ import inspect
 import logging
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any, TypeVar
 
 from mcp.server import MCPServer
@@ -146,6 +147,10 @@ def _refusal_prefix(e: Exception) -> str | None:
 # still refers to `_F`, which mypy rejects with "All type parameters should be declared".
 # Verified by applying it and running mypy. The TypeVar form below is correct and typed;
 # keeping it is the smaller risk. Revisit if the autofix is fixed upstream.
+#: A new object for each tool call, so that `cli._LazyApiBackend` can keep one call on one account.
+CURRENT_CALL: ContextVar[object | None] = ContextVar("current_call", default=None)
+
+
 def _errors(fn: _F) -> _F:  # noqa: UP047
     """Translate the library's typed exceptions into readable tool errors, and record the call.
 
@@ -185,6 +190,7 @@ def _errors(fn: _F) -> _F:  # noqa: UP047
     if inspect.iscoroutinefunction(fn):
         @functools.wraps(fn)
         async def awrapped(*args: Any, **kwargs: Any) -> Any:
+            CURRENT_CALL.set(object())
             started = time.monotonic()
             try:
                 result = await fn(*args, **kwargs)
@@ -198,6 +204,7 @@ def _errors(fn: _F) -> _F:  # noqa: UP047
 
     @functools.wraps(fn)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
+        CURRENT_CALL.set(object())
         started = time.monotonic()
         try:
             result = fn(*args, **kwargs)

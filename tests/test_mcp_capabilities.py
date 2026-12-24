@@ -148,6 +148,13 @@ def test_a_single_enabled_capability_registers_exactly_its_own_tools(capability)
     assert names == expected, (capability, sorted(names - expected), sorted(expected - names))
 
 
+def test_which_tools_read_first():
+    """Written out, so that dropping one from the table fails here."""
+    assert set(ALSO_NEEDS) == {
+        "reply", "reply_all", "forward", "draft_reply",
+        "reschedule_event", "set_event_reminders", "set_event_availability"}
+
+
 @pytest.mark.parametrize("name,also", sorted(ALSO_NEEDS.items()))
 def test_a_tool_that_reads_first_is_offered_only_when_it_can_read(name, also):
     """Listed and always refusing is worse than absent (#63)."""
