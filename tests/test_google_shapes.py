@@ -21,7 +21,7 @@ from google.auth import exceptions as google_auth_exc
 from googleapiclient.errors import HttpError
 from mcp.server.mcpserver.exceptions import ToolError
 
-from csa_google_gmail_calendar import policy
+from csa_google_gmail_calendar import auth, policy
 from csa_google_gmail_calendar._transport import SendOnceHttp, _Once
 from csa_google_gmail_calendar.backend import (
     HISTORY_PAGE,
@@ -189,6 +189,20 @@ def test_draft_reply_is_the_reply_unsent(everyone, to, cc):
     direct = _sent(fake.sent[-1])
     for name in ("To", "Cc", "Subject", "In-Reply-To", "References"):
         assert direct[name] == written[name], name
+
+
+def test_the_text_of_an_attached_email_is_not_this_messages_text():
+    inner = {"mimeType": "multipart/mixed", "parts": [
+        {"mimeType": "text/plain", "body": {"data": _b64("their words")}},
+        {"mimeType": "text/csv", "filename": "in.csv", "body": {"attachmentId": "a2"}}]}
+    message = {"id": "m1", "payload": {"mimeType": "multipart/mixed", "parts": [
+        {"mimeType": "text/html", "body": {"data": _b64("<p>my words</p>")}},
+        {"mimeType": "message/rfc822", "filename": "old.eml", "body": {"attachmentId": "a1"},
+         "parts": [inner]}]}}
+    api, _ = _api({"users.messages.get": message})
+    out = _call(api, "get_message", message_id="m1")
+    assert out["body_markdown"].strip() == "my words"
+    assert [a["filename"] for a in out["attachments"]] == ["old.eml", "in.csv"]
 
 
 @pytest.mark.parametrize("everyone,to", [
@@ -432,7 +446,7 @@ class _DecodeRatioError(Exception):
     """As httplib2's own: no base class but Exception."""
 
 
-_LOST = [_DecodeRatioError(), "<html>Gateway error</html>", _error(503, "Backend Error"), TimeoutError(),
+_LOST = [_DecodeRatioError(), [], "<html>Gateway error</html>", _error(503, "Backend Error"), TimeoutError(),
          ConnectionResetError(),
          http.client.IncompleteRead(b""), httplib2.RedirectLimit("x", None, None),
          json.JSONDecodeError("x", "", 0)]
@@ -621,3 +635,21 @@ def test_reconnecting_to_send_again_is_refused():
     for again in (once.connect, lambda: once.request("POST", "/")):
         with pytest.raises(ConnectionResetError):
             again()
+
+
+def test_a_redirect_is_not_followed():
+    assert SendOnceHttp().follow_redirects is False
+
+
+def test_a_refresh_does_not_put_back_an_account_somebody_just_left(tmp_path, monkeypatch):
+    token = tmp_path / "token.json"
+    token.write_text("alice")
+
+    class _Expired:
+        valid, expired, refresh_token = False, True, "r"
+    monkeypatch.setattr(auth, "_read_cached", lambda *a, **k: _Expired())
+    monkeypatch.setattr(auth, "_refresh", lambda creds: token.write_text("bob signed in"))
+    written = []
+    monkeypatch.setattr(auth, "_write_token", lambda *a: written.append(a))
+    auth.load_cached_credentials(str(token), [])
+    assert written == [] and token.read_text() == "bob signed in"

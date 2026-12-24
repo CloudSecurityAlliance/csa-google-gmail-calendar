@@ -43,8 +43,9 @@ class _Once:
 class SendOnceHttp(httplib2.Http):
     def __init__(self) -> None:
         super().__init__(timeout=DEFAULT_HTTP_TIMEOUT_SEC)
-        # As googleapiclient's own `build_http`: 308 is an upload status here, not a redirect.
-        self.redirect_codes = httplib2.REDIRECT_CODES - {308}
+        # These APIs don't redirect. Following one after a change would let a failure of the
+        # second request be reported as a failure of the first.
+        self.follow_redirects = False
 
     def _conn_request(self, conn: Any, request_uri: str, method: str, body: Any,
                       headers: Any) -> Any:

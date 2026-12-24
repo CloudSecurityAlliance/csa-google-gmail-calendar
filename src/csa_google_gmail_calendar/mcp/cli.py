@@ -93,7 +93,7 @@ class _LazyApiBackend:
             return inner
         # Read BEFORE loading: if somebody signs in meanwhile, the next call sees a newer file
         # and loads it. The other way round would file the old account under the new version.
-        token = self._token_version()
+        token = auth_mod.token_version(self._settings.token_path)
         if inner is None or token != self._local.token:
             creds = auth_mod.load_cached_credentials(
                 self._settings.token_path, self._settings.required_scopes)
@@ -102,13 +102,6 @@ class _LazyApiBackend:
             self._local.token = token
         self._local.call = call
         return inner
-
-    def _token_version(self) -> tuple[int, int, int] | None:
-        try:
-            found = os.stat(self._settings.token_path)
-        except OSError:
-            return None             # signed out: loading it again says so, with what to do
-        return found.st_mtime_ns, found.st_size, found.st_ino
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):

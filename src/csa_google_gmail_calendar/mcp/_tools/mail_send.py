@@ -127,7 +127,8 @@ def register_mail_send_tools(app: MCPServer, backend: Backend, policy_obj: polic
         @tool(app, annotations=WRITE)
         def reply(message_id: str, body: str,
                  attachments: list[str] | None = None) -> dict[str, object]:
-            """Reply to the ORIGINAL SENDER ONLY, at their `Reply-To` address when the
+            """Reply to the ORIGINAL SENDER ONLY, at their `Reply-To` address or
+            addresses when the
             message gives one (`get_message` shows it, and it can differ from From: check it on
             an unexpected message) - never the other recipients of the original
             message. If you mean to keep everyone who was on the original (its To and Cc, minus

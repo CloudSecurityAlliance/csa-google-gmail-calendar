@@ -870,7 +870,7 @@ def _execute(request: Any, *, changes: bool | None = None) -> Any:
     else:
         if isinstance(answer, dict):
             return answer
-        if not answer:
+        if answer == "":
             return {}           # nothing to say, which is how some changes succeed
         # The client library hands back text it could not parse instead of raising.
         what = "Google's answer was not in the expected form"

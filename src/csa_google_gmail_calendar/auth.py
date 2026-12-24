@@ -716,6 +716,15 @@ def load_credentials(client_secrets_path: str, token_path: str, required: list[s
     return creds
 
 
+def token_version(token_path: str) -> tuple[int, int, int] | None:
+    """Something that changes whenever the stored sign-in does; None when there is none."""
+    try:
+        found = os.stat(token_path)
+    except OSError:
+        return None
+    return found.st_mtime_ns, found.st_size, found.st_ino
+
+
 def load_cached_credentials(token_path: str, required: list[str]) -> Credentials:
     """Non-interactive: usable credentials from the token cache, or `AuthError`.
 
@@ -730,6 +739,7 @@ def load_cached_credentials(token_path: str, required: list[str]) -> Credentials
     token_path = os.path.expanduser(token_path)
     if not os.path.exists(token_path):
         raise AuthError("no cached credentials - nobody has signed in yet. " + SIGN_IN_AGAIN)
+    before = token_version(token_path)
     # `_read_cached` raises `ScopesMissingError` (naming the scopes) rather than returning
     # None for a scope-short token, so a None here means only "nothing loadable".
     creds = _read_cached(token_path, required, explain_missing_scopes=True)
@@ -750,7 +760,10 @@ def load_cached_credentials(token_path: str, required: list[str]) -> Credentials
         return creds
     if creds.expired and creds.refresh_token:
         _refresh(creds)
-        _write_token(token_path, creds)     # persist the refreshed token
+        # Refreshing takes a network call. If somebody signed in or out meanwhile, their choice
+        # stands: writing now would put the old account back.
+        if token_version(token_path) == before:
+            _write_token(token_path, creds)
         return creds
     raise AuthError(
         "cached credentials are invalid and cannot be refreshed. " + SIGN_IN_AGAIN)

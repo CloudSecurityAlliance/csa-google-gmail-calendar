@@ -77,7 +77,8 @@ class ParsedMessage:
 
 
 def _walk(part: dict[str, Any], *, depth: int = 0,
-         truncated: list[bool] | None = None) -> Iterator[dict[str, Any]]:
+         truncated: list[bool] | None = None,
+         attached: bool = False) -> Iterator[tuple[dict[str, Any], bool]]:
     """Depth-first over the MIME tree. Gmail nests `multipart/related` inside
     `multipart/alternative` inside `multipart/mixed` routinely, and a one-level scan misses
     the body entirely on exactly those messages. Bounded by `_MAX_MIME_DEPTH` - see its
@@ -91,15 +92,19 @@ def _walk(part: dict[str, Any], *, depth: int = 0,
     value, because `_walk` is a generator - its "return value" is only ever visible after full
     iteration, and the caller needs to know truncation happened as it drains the walk, not
     reconstruct it from a second pass.
+
+    Each part comes with whether it is inside an attached message. That message's text is not
+    this message's text, though its files can be downloaded like any other.
     """
-    yield part
+    yield part, attached
+    attached = attached or part.get("mimeType") == "message/rfc822"
     children = part.get("parts") or ()
     if depth >= _MAX_MIME_DEPTH:
         if children and truncated is not None:
             truncated.append(True)
         return
     for child in children:
-        yield from _walk(child, depth=depth + 1, truncated=truncated)
+        yield from _walk(child, depth=depth + 1, truncated=truncated, attached=attached)
 
 
 def _is_attachment(part: dict[str, Any]) -> bool:
@@ -296,7 +301,7 @@ class Mail:
         attachments: list[AttachmentRef] = []
         decode_notes: list[str] = []
         truncated: list[bool] = []
-        for part in _walk(payload, truncated=truncated):
+        for part, attached in _walk(payload, truncated=truncated):
             if _is_attachment(part):
                 body = part.get("body") or {}
                 attachments.append(AttachmentRef(
@@ -305,6 +310,8 @@ class Mail:
                     mime_type=part.get("mimeType", ""),
                     size_bytes=int(body.get("size", 0) or 0),
                 ))
+                continue
+            if attached:
                 continue
             mime_type = part.get("mimeType", "")
             content = part.get("body") or {}

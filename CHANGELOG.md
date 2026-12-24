@@ -31,6 +31,7 @@ All notable changes to this project are documented here. Format loosely follows
   connection closes before an answer arrives. Changes are now sent once.
 - **Replies go to the `Reply-To` address when a message has one**, as in other mail programs. `get_message` now
   returns it. `reply_all` also works when only copied people are left to answer.
+- **An attached email's text could be shown as the message's own text.**
 - **Lost connections and expired sign-ins had no explanation**, only "Error executing tool" (#63). Rate limits
   that Google reports as "403" no longer read as a permission problem.
 - **Signing in again, or as another account, takes effect at once** instead of after a restart (#63).
