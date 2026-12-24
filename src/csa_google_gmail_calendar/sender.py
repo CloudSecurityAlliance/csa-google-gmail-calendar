@@ -100,7 +100,8 @@ def _values(headers: list[dict[str, Any]], name: str) -> list[str]:
 
 
 def _googles_results(headers: list[dict[str, Any]]) -> list[str]:
-    """Every result Google added. It may use one header or several, and all of them count."""
+    """The results in Google's run of headers. The first is Google's. Google may add more, but
+    the sender's own could also follow directly, so the caller lets those only count against."""
     arrived = False
     results: list[str] = []
     for header in headers:
@@ -174,16 +175,19 @@ def check_sender(headers: list[dict[str, Any]] | None) -> SenderChecks:
     out.source = "\n".join(" ".join(source.split()) for source in sources)
     for source in sources:
         for plain, whole in _clauses(source)[1:]:
-            _read_clause(plain, whole, sender, out)
-    _decide(out, sender, authors, bool(_values(headers, "list-id")))
+            _read_clause(plain, whole, sender, out, certain=source is sources[0])
+    _decide(out, sender, len(authors) if len(from_headers) == 1 else len(from_headers), bool(_values(headers, "list-id")))
     return out
 
 
-def _read_clause(plain: str, whole: str, sender: str, out: SenderChecks) -> None:
+def _read_clause(plain: str, whole: str, sender: str, out: SenderChecks, *,
+                 certain: bool) -> None:
     words = re.sub(r"\s*=\s*", "=", plain).split()      # `dmarc = fail` is allowed
     if not words or "=" not in words[0]:
         return
     method, _, result = words[0].lower().partition("=")
+    if result == "pass" and not certain:
+        return
     found = dict(w.split("=", 1) for w in words[1:] if "=" in w)
     if method == "arc":
         out.arc = result
@@ -195,6 +199,8 @@ def _read_clause(plain: str, whole: str, sender: str, out: SenderChecks) -> None
     domain = next((_domain(found[k]) for k in keys if k in found), "")
     check = Check(result=result, domain=domain, matches_from=_vouches(domain, sender))
     if method == "spf":
+        # The greeting a server gives says nothing about who wrote the message.
+        check.matches_from = check.matches_from and "smtp.mailfrom" in found
         address = _IP.search(whole)
         check.detail = address[1] if address else ""
         if out.spf is None or result != "pass":     # of two answers, the worse one stands
@@ -209,11 +215,10 @@ def _read_clause(plain: str, whole: str, sender: str, out: SenderChecks) -> None
             out.dmarc = check
 
 
-def _decide(out: SenderChecks, sender: str, authors: list[tuple[str, str]],
-            from_a_list: bool) -> None:
-    if len(authors) != 1:
+def _decide(out: SenderChecks, sender: str, authors: int, from_a_list: bool) -> None:
+    if authors != 1:
         out.verdict = "fail"
-        out.reason = f"The message names {len(authors)} authors, so no check can speak for it."
+        out.reason = f"The message names {authors} authors, so no check can speak for it."
     elif out.dmarc and out.dmarc.domain != sender:
         out.verdict = "fail"
         out.reason = (f"Google checked {out.dmarc.domain or 'an unnamed domain'}, but the message "
@@ -225,8 +230,8 @@ def _decide(out: SenderChecks, sender: str, authors: list[tuple[str, str]],
         out.verdict = "fail"
         out.reason = f"Google could not confirm that {sender} sent this."
         if from_a_list or out.arc == "pass":
-            out.reason += (" It came through a mailing list or a forwarder, which often causes "
-                           "this for honest mail.")
+            out.reason += (" It may have come through a mailing list or a forwarder, which often "
+                           "causes this for honest mail, but a sender can fake those signs.")
     else:
         proof = [c for c in (*out.dkim, out.spf) if c and c.result == "pass" and c.matches_from]
         out.verdict = "pass" if proof else "none"

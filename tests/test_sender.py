@@ -88,6 +88,7 @@ def test_googles_result_wins_over_one_planted_below_it():
     ("mx.google.com; dkim=pass header.i=@mailer.example; spf=pass smtp.mailfrom=a@x.example",
      "none"),
     ("mx.google.com; dkim=pass header.i=@evil.shop.example", "none"),
+    ("mx.google.com; spf=pass smtp.helo=shop.example", "none"),
     ("mx.google.com; spf=softfail smtp.mailfrom=a@shop.example", "none"),
     ("mx.google.com; dmarc=none header.from=shop.example", "none"),
     ("mx.google.com; ; iprev=pass; nonsense; spf=none", "none"),
@@ -111,6 +112,11 @@ def test_a_second_header_from_google_counts_too(order):
         "spf=fail smtp.mailfrom=a@shop.example; dmarc=fail header.from=shop.example")][::order]
     got = check_sender(_mail(results=None, written=[first, second, *WRITTEN]))
     assert (got.verdict, got.spf.result) == ("fail", "fail")
+
+
+def test_a_pass_planted_directly_after_googles_result_adds_nothing():
+    got = check_sender(_mail(results="mx.google.com; spf=none", written=[FORGED, *WRITTEN]))
+    assert got.verdict == "none" and got.dmarc is None and got.dkim == []
 
 
 def test_forwarded_mail_with_the_headers_google_adds():
@@ -140,9 +146,12 @@ def test_warnings(written, warning):
     assert any(warning in w for w in got.warnings), got.warnings
 
 
-def test_two_authors_never_pass():
-    assert check_sender(_mail(written=[("From", "a@shop.example, b@bank.example")])
-                        ).verdict == "fail"
+@pytest.mark.parametrize("written", [
+    [("From", "a@shop.example, b@bank.example")],
+    [("From", ""), ("From", "a@shop.example")],
+])
+def test_two_authors_never_pass(written):
+    assert check_sender(_mail(written=written)).verdict == "fail"
 
 
 def test_a_from_header_too_tangled_to_read_is_not_a_crash_or_a_pass():
