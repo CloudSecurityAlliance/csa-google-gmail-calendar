@@ -4,6 +4,12 @@ All notable changes to this project are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [0.6.0] - 2026-12-24
+
+Nobody has to sign in again. **None of the new or changed tools has been run against a real Google account yet**; they are
+tested against Google's published description of its API.
+
 ### Added
 - **A weekly check of Google's published API documents** (#58): `scripts/api_review.py` and
   `.github/workflows/api-review.yml` compare `specs/` with the live documents and release notes, and keep one
@@ -50,6 +56,9 @@ All notable changes to this project are documented here. Format loosely follows
   `reschedule_event` used to be listed without that permission and always refused.
 - **`list_drafts` returns Google's short snippet** instead of the start of the body.
 - **`send_updates` accepts only Google's three values**: `all`, `externalOnly` and `none`.
+- **Needs `google-api-python-client` 2.100 or later** (#44): older ones can't be imported on Python 3.14. `oauthlib` 5
+  and `mcp` 3 are not accepted until they have been tried.
+- **The server tells the AI what a `␛` or `�` in a result means** (#14): a hidden character was there.
 - **The API snapshots are current as of 2026-12-22** (#58). No method was added or removed. Google added 13
   narrower permissions; this server knows about them and does not ask for them yet, so nobody has to consent
   again.
