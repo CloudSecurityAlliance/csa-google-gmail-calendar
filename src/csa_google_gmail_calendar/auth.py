@@ -761,9 +761,11 @@ def load_cached_credentials(token_path: str, required: list[str]) -> Credentials
     if creds.expired and creds.refresh_token:
         _refresh(creds)
         # Refreshing takes a network call. If somebody signed in or out meanwhile, their choice
-        # stands: writing now would put the old account back.
-        if token_version(token_path) == before:
-            _write_token(token_path, creds)
+        # stands: neither write the old account back nor act as it. What is left is the moment
+        # between this check and the write, too short to be worth a lock between programs.
+        if token_version(token_path) != before:
+            return load_cached_credentials(token_path, required)
+        _write_token(token_path, creds)
         return creds
     raise AuthError(
         "cached credentials are invalid and cannot be refreshed. " + SIGN_IN_AGAIN)
