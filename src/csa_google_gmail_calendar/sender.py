@@ -1,4 +1,4 @@
-"""Was this message really sent by the domain it names? What Google's servers recorded (#57).
+"""Did the domain this message names really send it? What Google's servers recorded (#57).
 
 Takes message headers and nothing else: no `Backend`, no network. It reports the checks
 Google made at delivery; it doesn't repeat them.
@@ -11,11 +11,16 @@ what tells them apart: each server adds its headers above what it received, so G
 unbroken run at the top. `_googles_results` accepts nothing after the first header that Google
 does not add. An order it does not recognise gives `unavailable`, never a pass.
 
+That rests on Gmail's delivery. A message put straight into the mailbox by an app with access to
+it (`messages.insert`, a mail import) keeps the headers it came with, and can't be told apart.
+
 **A pass proves origin, not honesty.** Somebody who owns a lookalike domain passes every check.
 `warnings` holds the signs of that which can be told from headers alone.
 """
 from __future__ import annotations
 
+import email.errors
+import email.header
 import email.utils
 import re
 from dataclasses import dataclass, field
@@ -26,10 +31,11 @@ _GOOGLE = "mx.google.com"
 # What Google's servers add above the message they were given, in lower case.
 _ADDED_BY_GOOGLE = frozenset({
     "delivered-to", "received", "x-received", "x-google-smtp-source", "x-gm-message-state",
-    "x-forwarded-to", "x-forwarded-for", "arc-seal", "arc-message-signature",
+    "x-forwarded-to", "x-forwarded-for", "x-forwarded-encrypted", "x-gm-gg", "x-gm-features",
+    "arc-seal", "arc-message-signature",
     "arc-authentication-results", "return-path", "received-spf", "authentication-results"})
 
-_BY_GOOGLE = re.compile(rf"\bby\s+{re.escape(_GOOGLE)}\b", re.IGNORECASE)
+_BY_GOOGLE = re.compile(rf"\bby\s+{re.escape(_GOOGLE)}(?![\w.-])", re.IGNORECASE)
 _IP = re.compile(r"designates\s+([0-9a-fA-F.:]+)\s+as")
 _POLICY = re.compile(r"\bp=([A-Za-z]+)")
 _ADDRESS_IN_NAME = re.compile(r"[\w.+-]+@([\w-]+(?:\.[\w-]+)+)")
@@ -57,6 +63,23 @@ class SenderChecks:
     warnings: list[str] = field(default_factory=list)
 
 
+def addresses(values: list[str]) -> list[tuple[str, str]]:
+    """(name, address) for each address in these headers, with encoded names decoded, because the
+    decoded one is what a person sees. A header too tangled to parse has no addresses."""
+    try:
+        found = email.utils.getaddresses(values)
+    except RecursionError:              # comments nested a thousand deep
+        return []
+    return [(_decoded(name), address) for name, address in found if address]
+
+
+def _decoded(name: str) -> str:
+    try:
+        return str(email.header.make_header(email.header.decode_header(name)))
+    except (email.errors.HeaderParseError, UnicodeError, LookupError, ValueError):
+        return name
+
+
 def _domain(address: str) -> str:
     return address.rpartition("@")[2].strip().strip(".<>").lower()
 
@@ -76,36 +99,47 @@ def _values(headers: list[dict[str, Any]], name: str) -> list[str]:
     return [h.get("value", "") for h in headers if h.get("name", "").lower() == name]
 
 
-def _googles_results(headers: list[dict[str, Any]]) -> str | None:
+def _googles_results(headers: list[dict[str, Any]]) -> list[str]:
+    """Every result Google added. It may use one header or several, and all of them count."""
     arrived = False
+    results: list[str] = []
     for header in headers:
         name, value = header.get("name", "").lower(), header.get("value", "")
         if name not in _ADDED_BY_GOOGLE:
-            return None             # from here down, the sender wrote it
+            break               # from here down, the sender wrote it
         if name == "received":
             if arrived:
-                return None         # the hop before Google: also somebody else's words
+                break           # the hop before Google: also somebody else's words
             arrived = _BY_GOOGLE.search(_clauses(value)[0][0]) is not None
             if not arrived and value.split()[:1] != ["by"]:
                 # Google's own internal hops say only "by". This one names where the mail came
                 # from and it isn't the arrival at Google, so it was written inside: what
                 # follows is the sender's.
-                return None
+                break
         elif (name == "authentication-results" and arrived
               and _clauses(value)[0][0].split()[:1] == [_GOOGLE]):
-            return value
-    return None
+            results.append(value)
+    return results
 
 
 def _clauses(value: str) -> list[tuple[str, str]]:
-    """Split on `;`. Each clause comes without its comments, and with them: (plain, whole).
+    """Split on `;`. Each clause comes without its comments and quoted text, and as it stood: (plain, whole).
 
     One pass over the text. The sender chooses it, and a repeated search for the innermost
     bracket takes minutes on a header made of nothing but brackets.
     """
     clauses, depth, start, plain = [], 0, 0, []
+    quoted = escaped = False
     for i, ch in enumerate(value):
-        if ch == "(":
+        if escaped:
+            escaped = False
+        elif ch == "\\" and (quoted or depth):
+            escaped = True
+        elif ch == '"' and not depth:
+            quoted = not quoted
+        elif quoted:
+            pass                # free text, such as a reason: never a result
+        elif ch == "(":
             depth += 1
         elif ch == ")" and depth:
             depth -= 1
@@ -123,7 +157,7 @@ def check_sender(headers: list[dict[str, Any]] | None) -> SenderChecks:
     """What Google recorded about who sent this message, and what looks wrong about it."""
     headers = headers or []
     from_headers = _values(headers, "from")
-    authors = [a for a in email.utils.getaddresses(from_headers) if a[1]]
+    authors = addresses(from_headers)
     sender = _domain(authors[0][1]) if authors else ""
     out = SenderChecks(verdict="unavailable", reason="", warnings=_warnings(
         headers, authors, sender, len(from_headers)))
@@ -131,21 +165,22 @@ def check_sender(headers: list[dict[str, Any]] | None) -> SenderChecks:
         m[1].lower() for v in _values(headers, "dkim-signature")
         if (m := re.search(r"(?:^|;)\s*d=\s*([^;\s]+)", v))})
 
-    source = _googles_results(headers)
-    if source is None:
-        out.reason = ("Google's servers recorded no result that can be trusted for this message. "
+    sources = _googles_results(headers)
+    if not sources:
+        out.reason = ("There is no result here that is certain to be Google's. "
                       "That is normal for mail you wrote, and for mail sent inside your own "
                       "organization. For anything else, treat the sender as unproven.")
         return out
-    out.source = " ".join(source.split())
-    for plain, whole in _clauses(source)[1:]:
-        _read_clause(plain, whole, sender, out)
+    out.source = "\n".join(" ".join(source.split()) for source in sources)
+    for source in sources:
+        for plain, whole in _clauses(source)[1:]:
+            _read_clause(plain, whole, sender, out)
     _decide(out, sender, authors, bool(_values(headers, "list-id")))
     return out
 
 
 def _read_clause(plain: str, whole: str, sender: str, out: SenderChecks) -> None:
-    words = plain.split()
+    words = re.sub(r"\s*=\s*", "=", plain).split()      # `dmarc = fail` is allowed
     if not words or "=" not in words[0]:
         return
     method, _, result = words[0].lower().partition("=")
@@ -162,14 +197,16 @@ def _read_clause(plain: str, whole: str, sender: str, out: SenderChecks) -> None
     if method == "spf":
         address = _IP.search(whole)
         check.detail = address[1] if address else ""
-        out.spf = check
+        if out.spf is None or result != "pass":     # of two answers, the worse one stands
+            out.spf = check
     elif method == "dkim":
         check.detail = found.get("header.s", "")
         out.dkim.append(check)
     else:
         policy = _POLICY.search(whole)
         check.detail = policy[1].lower() if policy else ""
-        out.dmarc = check
+        if out.dmarc is None or result != "pass":
+            out.dmarc = check
 
 
 def _decide(out: SenderChecks, sender: str, authors: list[tuple[str, str]],
@@ -194,7 +231,7 @@ def _decide(out: SenderChecks, sender: str, authors: list[tuple[str, str]],
         proof = [c for c in (*out.dkim, out.spf) if c and c.result == "pass" and c.matches_from]
         out.verdict = "pass" if proof else "none"
         out.reason = (
-            f"{sender} publishes no usable DMARC policy, but {proof[0].domain} vouches for the "
+            f"There is no clear DMARC result, but {proof[0].domain} vouches for the "
             f"message. That proves origin, not intent." if proof else
             f"Nothing Google checked confirms that {sender} sent this.")
 
@@ -213,7 +250,7 @@ def _warnings(headers: list[dict[str, Any]], authors: list[tuple[str, str]], sen
     if sender.startswith("xn--") or ".xn--" in sender or not sender.isascii():
         found.append(f"the sender's domain {sender} uses letters outside a-z, which can look "
                      f"like a different domain")
-    for _, address in email.utils.getaddresses(_values(headers, "reply-to")):
-        if address and not _related(_domain(address), sender):
+    for _, address in addresses(_values(headers, "reply-to")):
+        if not _related(_domain(address), sender):
             found.append(f"replies go to {_domain(address)}, not to {sender}")
     return list(dict.fromkeys(found))

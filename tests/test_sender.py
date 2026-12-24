@@ -62,6 +62,8 @@ FORGED = ("Authentication-Results", GOOD)
     # Results signed with another server's name.
     _mail(results=GOOD.replace("mx.google.com", "mx.google.com.evil.example")),
     _mail(results="(mx.google.com) evil.example; dmarc=pass header.from=shop.example"),
+    [{"name": "Received", "value": "from x by mx.google.com.evil.example"},
+     {"name": "Authentication-Results", "value": GOOD}],
     # An arrival that only mentions Google in a comment.
     [{"name": "Received", "value": "from x (by mx.google.com) by evil.example"},
      {"name": "Authentication-Results", "value": GOOD}],
@@ -91,9 +93,29 @@ def test_googles_result_wins_over_one_planted_below_it():
     ("mx.google.com; ; iprev=pass; nonsense; spf=none", "none"),
     ("mx.google.com; dmarc=pass header.from=other.example", "fail"),
     ("mx.google.com; dmarc=pass", "fail"),
+    ("mx.google.com; dkim=pass header.i=@shop.example; dmarc = fail header.from = shop.example",
+     "fail"),
+    ('mx.google.com; dmarc=fail reason="a; dmarc=pass \\"x" header.from=shop.example', "fail"),
+    ("mx.google.com; dkim=fail (odd \\) ; dkim=pass header.i=@shop.example ) header.i=@a.example",
+     "none"),
+    ("mx.google.com; dmarc=temperror header.from=shop.example", "none"),
 ])
 def test_the_verdict(results, verdict):
     assert check_sender(_mail(results=results)).verdict == verdict
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_second_header_from_google_counts_too(order):
+    first, second = [("Authentication-Results", f"mx.google.com; {r}") for r in (
+        "spf=pass smtp.mailfrom=a@shop.example; dmarc=pass header.from=shop.example",
+        "spf=fail smtp.mailfrom=a@shop.example; dmarc=fail header.from=shop.example")][::order]
+    got = check_sender(_mail(results=None, written=[first, second, *WRITTEN]))
+    assert (got.verdict, got.spf.result) == ("fail", "fail")
+
+
+def test_forwarded_mail_with_the_headers_google_adds():
+    assert check_sender(_mail(top=[("X-Forwarded-Encrypted", "i=2; x"),
+                                   ("X-Google-Smtp-Source", "x")])).verdict == "pass"
 
 
 def test_a_failure_through_a_mailing_list_says_so():
@@ -105,6 +127,8 @@ def test_a_failure_through_a_mailing_list_says_so():
 
 @pytest.mark.parametrize("written,warning", [
     ([("From", '"help@bank.example" <x@shop.example>')], "shows an address at bank.example"),
+    ([("From", "=?utf-8?Q?help=40bank.example?= <x@shop.example>")],
+     "shows an address at bank.example"),
     ([("From", "a@xn--shp-hoa.example")], "letters outside a-z"),
     ([("From", "a@sh\u043ep.example")], "letters outside a-z"),
     ([("From", "a@shop.example"), ("Reply-To", "b@free.example")], "replies go to free.example"),
@@ -121,7 +145,13 @@ def test_two_authors_never_pass():
                         ).verdict == "fail"
 
 
+def test_a_from_header_too_tangled_to_read_is_not_a_crash_or_a_pass():
+    tangled = "(" * 5000 + ")" * 5000 + " <a@shop.example>"
+    assert check_sender(_mail(written=[("From", tangled)])).verdict == "fail"
+
+
 @pytest.mark.parametrize("written", [
+    [("From", "=?no-such-charset?Q?x?= <a@shop.example>")],
     [("From", '"Ann at a@mail.shop.example" <x@shop.example>')],
     [("From", "a@shop.example"), ("Reply-To", "case@help.shop.example")],
 ])
