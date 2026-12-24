@@ -19,6 +19,7 @@ from typing import Any
 from . import _markdown
 from .backend import Backend
 from .exceptions import NotFoundError
+from .sender import SenderChecks, check_sender
 
 #: Preference order when a message offers more than one body candidate (Gmail routinely nests
 #: `multipart/related` inside `multipart/alternative` inside `multipart/mixed`, with a
@@ -74,6 +75,9 @@ class ParsedMessage:
     reply_to: str = ""  # where an answer goes, when the sender asked for somewhere else
     bcc: str = ""       # only ever present on mail this account wrote
     transformations: list[str] = field(default_factory=list)
+    return_path: str = ""
+    sender_checks: SenderChecks = field(default_factory=lambda: check_sender(None))
+    headers: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _walk(part: dict[str, Any], *, depth: int = 0,
@@ -364,6 +368,9 @@ class Mail:
             attachments=attachments,
             label_ids=list(message.get("labelIds") or []),
             transformations=transformations,
+            return_path=_header(headers, "Return-Path"),
+            sender_checks=check_sender(headers),
+            headers=list(headers or []),
         )
 
     @staticmethod

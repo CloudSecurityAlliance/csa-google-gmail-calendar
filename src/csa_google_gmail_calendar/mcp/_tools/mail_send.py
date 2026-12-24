@@ -19,7 +19,6 @@ what that class is for.
 """
 from __future__ import annotations
 
-import email.utils
 from dataclasses import dataclass
 
 from mcp.server import MCPServer
@@ -30,6 +29,7 @@ from ..._attachments import AttachmentPolicy
 from ...backend import Backend
 from ...exceptions import PolicyError
 from ...mail import Mail
+from ...sender import addresses
 from ._base import WRITE, tool
 from ._schemas import (
     Threading,
@@ -57,9 +57,8 @@ def compose_reply(backend: Backend, message_id: str, *, everyone: bool) -> Reply
     message = backend.get_message(message_id=message_id, fmt="metadata")
     headers = (message.get("payload") or {}).get("headers") or []
     # `Reply-To` is where the sender asked for answers: a help desk's case address, say.
-    answer_to = [a for _, a in email.utils.getaddresses([header(headers, "Reply-To")]) if a]
-    sender = answer_to or [a for _, a in email.utils.getaddresses([header(headers, "From")])
-                           if a][:1]
+    answer_to = [a for _, a in addresses([header(headers, "Reply-To")])]
+    sender = answer_to or [a for _, a in addresses([header(headers, "From")])][:1]
     cc: list[str] = []
     if everyone:
         me = (backend.get_profile().get("emailAddress") or "").strip().lower()
@@ -75,7 +74,7 @@ def compose_reply(backend: Backend, message_id: str, *, everyone: bool) -> Reply
             return found
 
         def named(name: str) -> list[str]:
-            return [a for _, a in email.utils.getaddresses([header(headers, name)])]
+            return [a for _, a in addresses([header(headers, name)])]
 
         to = [*new(sender), *new(named("To"))]
         cc = new(named("Cc"))
