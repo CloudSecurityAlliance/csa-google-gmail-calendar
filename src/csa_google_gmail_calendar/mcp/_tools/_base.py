@@ -41,6 +41,7 @@ import inspect
 import logging
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any, TypeVar
 
 from mcp.server import MCPServer
@@ -121,11 +122,35 @@ def _refused(fn: Callable[..., Any], started: float, cause: BaseException,
     return ToolError(_untrusted.neutralise(message))
 
 
+#: What each expected failure is called in the reply. First match wins, so a subclass goes
+#: before its parent. `backend._map_http_error` keeps an `ApiError` to Google's own parsed
+#: message, never the raw response body, which can echo request content.
+_REFUSALS: tuple[tuple[type[Exception], str], ...] = (
+    (exc.PolicyError, ""),
+    (exc.NotFoundError, "not found: "),
+    (exc.AccessError, "permission denied: "),
+    (exc.AuthError, ""),
+    (exc.ConflictError, "conflict: "),
+    (exc.UnsupportedOperation, ""),
+    (exc.OutcomeUnknownError, "not known whether this was done: "),
+    (exc.ApiError, "the request to Google failed: "),
+    (ValueError, "invalid argument: "),
+)
+
+
+def _refusal_prefix(e: Exception) -> str | None:
+    return next((prefix for kind, prefix in _REFUSALS if isinstance(e, kind)), None)
+
+
 # ruff's UP047 wants PEP 695 syntax here now that the floor is 3.14. Its autofix is WRONG:
 # it emits `def _errors[F: Callable[..., Any]](fn: _F) -> _F`, declaring `F` while the body
 # still refers to `_F`, which mypy rejects with "All type parameters should be declared".
 # Verified by applying it and running mypy. The TypeVar form below is correct and typed;
 # keeping it is the smaller risk. Revisit if the autofix is fixed upstream.
+#: A new object for each tool call, so that `cli._LazyApiBackend` can keep one call on one account.
+CURRENT_CALL: ContextVar[object | None] = ContextVar("current_call", default=None)
+
+
 def _errors(fn: _F) -> _F:  # noqa: UP047
     """Translate the library's typed exceptions into readable tool errors, and record the call.
 
@@ -145,77 +170,50 @@ def _errors(fn: _F) -> _F:  # noqa: UP047
     calendar tool (tasks 11/12) is sync. `functools.wraps` on both branches keeps `__wrapped__`
     so the SDK (and this module's own `_declared_properties`) can still read the real signature.
     """
-    if inspect.iscoroutinefunction(fn):
-        @functools.wraps(fn)
-        async def awrapped(*args: Any, **kwargs: Any) -> Any:
-            started = time.monotonic()
-            try:
-                result = await fn(*args, **kwargs)
-            except exc.PolicyError as e:
-                raise _refused(fn, started, e, ToolError(str(e))) from e
-            except exc.NotFoundError as e:
-                raise _refused(fn, started, e, ToolError(f"not found: {e}")) from e
-            except exc.AccessError as e:
-                raise _refused(fn, started, e, ToolError(f"permission denied: {e}")) from e
-            except exc.AuthError as e:
-                raise _refused(fn, started, e, ToolError(str(e))) from e
-            except exc.ConflictError as e:
-                raise _refused(fn, started, e, ToolError(f"conflict: {e}")) from e
-            except exc.UnsupportedOperation as e:
-                raise _refused(fn, started, e, ToolError(str(e))) from e
-            except exc.ApiError as e:
-                # `backend._map_http_error` already keeps this to Google's own parsed
-                # `error.message`, never the raw response body - see that function's
-                # docstring for why a raw body can echo request content.
-                raise _refused(fn, started, e,
-                               ToolError(f"Google rejected the request: {e}")) from e
-            except ValueError as e:
-                raise _refused(fn, started, e, ToolError(f"invalid argument: {e}")) from e
-            except Exception as e:
-                log.error("%s failed after %s: %s", fn.__name__, _took(started),
-                          type(e).__name__)
-                raise
-            log.info("%s ok in %s", fn.__name__, _took(started))
-            count = _untrusted.suspicious_count(result)
-            if count:
-                log.info("%s result carried %d suspicious character(s), neutralised",
-                         fn.__name__, count)
-            return _untrusted.scrub(result)
-        return awrapped  # type: ignore[return-value]
-
-    @functools.wraps(fn)
-    def wrapped(*args: Any, **kwargs: Any) -> Any:
-        started = time.monotonic()
-        try:
-            result = fn(*args, **kwargs)
-        except exc.PolicyError as e:
-            raise _refused(fn, started, e, ToolError(str(e))) from e
-        except exc.NotFoundError as e:
-            raise _refused(fn, started, e, ToolError(f"not found: {e}")) from e
-        except exc.AccessError as e:
-            raise _refused(fn, started, e, ToolError(f"permission denied: {e}")) from e
-        except exc.AuthError as e:
-            raise _refused(fn, started, e, ToolError(str(e))) from e
-        except exc.ConflictError as e:
-            raise _refused(fn, started, e, ToolError(f"conflict: {e}")) from e
-        except exc.UnsupportedOperation as e:
-            raise _refused(fn, started, e, ToolError(str(e))) from e
-        except exc.ApiError as e:
-            raise _refused(fn, started, e, ToolError(f"Google rejected the request: {e}")) from e
-        except ValueError as e:
-            raise _refused(fn, started, e, ToolError(f"invalid argument: {e}")) from e
-        except Exception as e:
-            # Not translated - re-raised as-is. Recorded at ERROR because everything above is
-            # the system working and this is not: an untranslated exception is a bug in the
-            # ladder above, not a caller mistake.
+    def failed(started: float, e: Exception) -> Exception:
+        prefix = _refusal_prefix(e)
+        if prefix is None:
+            # Not translated - re-raised as-is. Recorded at ERROR because an untranslated
+            # exception is a bug in the table above, not a caller mistake.
             log.error("%s failed after %s: %s", fn.__name__, _took(started), type(e).__name__)
-            raise
+            return e
+        return _refused(fn, started, e, ToolError(f"{prefix}{e}"))
+
+    def finished(started: float, result: Any) -> Any:
         log.info("%s ok in %s", fn.__name__, _took(started))
         count = _untrusted.suspicious_count(result)
         if count:
             log.info("%s result carried %d suspicious character(s), neutralised",
                      fn.__name__, count)
         return _untrusted.scrub(result)
+
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def awrapped(*args: Any, **kwargs: Any) -> Any:
+            CURRENT_CALL.set(object())
+            started = time.monotonic()
+            try:
+                result = await fn(*args, **kwargs)
+            except Exception as e:
+                translated = failed(started, e)
+                if translated is e:
+                    raise
+                raise translated from e
+            return finished(started, result)
+        return awrapped  # type: ignore[return-value]
+
+    @functools.wraps(fn)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        CURRENT_CALL.set(object())
+        started = time.monotonic()
+        try:
+            result = fn(*args, **kwargs)
+        except Exception as e:
+            translated = failed(started, e)
+            if translated is e:
+                raise
+            raise translated from e
+        return finished(started, result)
     return wrapped  # type: ignore[return-value]
 
 

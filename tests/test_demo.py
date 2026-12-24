@@ -173,17 +173,18 @@ def test_not_demonstrated_is_reported_back_in_the_plan():
 
 
 def test_mail_send_only_configuration_produces_no_unresolvable_send_step():
-    """The scenario flagged in review: `CSA_GGC_CAPABILITIES=mail.send` registers
-    send_message/forward/reply/reply_all/send_draft (all gated mail.send) but NOT whoami or
-    create_draft (both gated mail.read/mail.write, neither enabled here). Every one of those
-    five must therefore be DROPPED, not planned with a placeholder nothing can resolve."""
+    """The scenario flagged in review: `CSA_GGC_CAPABILITIES=mail.send` registers send_message
+    and send_draft but NOT whoami or create_draft (gated mail.read/mail.write, neither enabled
+    here); forward/reply/reply_all read the original first, so without mail.read they are not
+    registered at all. None of the five may be planned with a placeholder nothing can resolve."""
     _, plan = _plan(enabled={policy.MAIL_SEND})
     planned = {step["tool"] for step in plan["steps"]}
     for risky in ("send_message", "forward", "reply", "reply_all", "send_draft"):
         assert risky not in planned, f"{risky} was planned without whoami/create_draft available"
 
     skipped_tools = {entry["tool"] for entry in plan["skipped"]}
-    assert {"send_message", "forward", "reply", "reply_all", "send_draft"} <= skipped_tools
+    assert {"send_message", "send_draft"} <= skipped_tools
+    assert {"forward", "reply", "reply_all"} <= set(plan["unavailable"])
     for entry in plan["skipped"]:
         assert entry["reason"]                        # every skip states why
 

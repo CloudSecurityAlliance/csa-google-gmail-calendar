@@ -16,6 +16,7 @@ Everything else here is offline and touches nothing outside this package.
 """
 from __future__ import annotations
 
+import http.client
 import itertools
 import json
 import os
@@ -131,7 +132,8 @@ def latest_on_pypi(timeout: float = _TIMEOUT_SECONDS) -> str | None:
         with resp as response:
             body = json.load(response)
         version = body["info"]["version"]
-    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, KeyError,
+            TypeError):
         return None
     return version if isinstance(version, str) and version else None
 

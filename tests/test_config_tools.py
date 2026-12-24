@@ -372,12 +372,12 @@ def test_flavour_from_env_refuses_an_unknown_value():
         _flavours.flavour_from_env({"CSA_GGC_FLAVOUR": "bogus"})
 
 
-def test_core_tools_is_exactly_31_per_spec_section_5():
-    """`_flavours.py`'s own import-time `assert len(CORE_TOOLS) == 31` is stripped under
+def test_core_tools_is_the_31_of_spec_section_5_plus_draft_reply():
+    """`_flavours.py`'s own import-time `assert len(CORE_TOOLS) == 32` is stripped under
     `python -O` (confirmed: the whole suite still passes with it gone under `-O`). This is the
     same invariant as a REAL test, which `-O` cannot remove: spec §5 derives exactly 31 tools
-    as "what email needs to work"."""
-    assert len(_flavours.CORE_TOOLS) == 31
+    as "what email needs to work", and answering mail as a draft (#48) is the 32nd."""
+    assert len(_flavours.CORE_TOOLS) == 32
 
 
 def test_base_for_full_is_the_entire_declared_tool_universe():

@@ -37,9 +37,10 @@ strings rather than `{"dateTime": ...}` nodes) and delegates the rest.
 """
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, TypedDict
 
 from mcp.server import MCPServer
+from pydantic import Field
 
 from ... import policy as policy_mod
 from ...backend import Backend
@@ -57,6 +58,31 @@ def _boundary_node(value: str) -> dict[str, str]:
     return {"dateTime": value} if "T" in value else {"date": value}
 
 
+SendUpdates = Literal["all", "externalOnly", "none"]
+ShowAs = Literal["busy", "free"]
+
+
+class Reminder(TypedDict):
+    method: Literal["email", "popup"]
+    # Google's limit is four weeks before the start.
+    minutes: Annotated[int, Field(ge=0, le=40320)]
+
+
+# Google's limit is five on one event.
+Reminders = Annotated[list[Reminder], Field(max_length=5)]
+
+
+def _reminders_node(reminders: Reminders | None) -> dict[str, Any]:
+    """None is the calendar's own defaults; an empty list is no reminders at all."""
+    if reminders is None:
+        return {"useDefault": True}
+    return {"useDefault": False, "overrides": [dict(r) for r in reminders]}
+
+
+def _transparency(show_as: ShowAs) -> str:
+    return "transparent" if show_as == "free" else "opaque"
+
+
 def register_calendar_write_tools(app: MCPServer, backend: Backend,
                                   policy_obj: policy_mod.Policy) -> None:
     if policy_obj.allows("create_event"):
@@ -64,7 +90,8 @@ def register_calendar_write_tools(app: MCPServer, backend: Backend,
         def create_event(summary: str, start: str, end: str, calendar_id: str = "primary",
                          description: str | None = None, location: str | None = None,
                          attendees: list[str] | None = None,
-                         send_updates: str = "all") -> dict[str, object]:
+                         reminders: Reminders | None = None, show_as: ShowAs = "busy",
+                         send_updates: SendUpdates = "all") -> dict[str, object]:
             """Create a new event on a calendar.
 
             `start`/`end` each take either a full RFC3339 timestamp for a timed event
@@ -75,6 +102,10 @@ def register_calendar_write_tools(app: MCPServer, backend: Backend,
             marker, a reminder).
 
             `attendees` is a plain list of email addresses; each becomes an invitee.
+
+            `reminders` are this account's own, such as `[{"method": "email", "minutes": 10}]`;
+            leave it out for the calendar's defaults, or pass `[]` for none. `show_as="free"`
+            keeps the event from blocking the time.
 
             **Notifies attendees by default (`send_updates="all"`) - an invitation nobody is
             told about is not an invitation.** Pass `send_updates="none"` only for a
@@ -93,16 +124,21 @@ def register_calendar_write_tools(app: MCPServer, backend: Backend,
                 body["location"] = location
             if attendees:
                 body["attendees"] = [{"email": address} for address in attendees]
+            if reminders is not None:
+                body["reminders"] = _reminders_node(reminders)
+            if show_as == "free":
+                body["transparency"] = _transparency(show_as)
             return Calendar(backend).create(calendar_id=calendar_id, body=body,
                                             send_updates=send_updates)
 
     if policy_obj.allows("update_event"):  # Backend method name; the TOOL is reschedule_event
         @tool(app, annotations=WRITE)
         def reschedule_event(event_id: str, start: str, end: str, calendar_id: str = "primary",
-                             send_updates: str = "all") -> dict[str, object]:
+                             send_updates: SendUpdates = "all") -> dict[str, object]:
             """Move an event to a new start/end time. This is ALL this tool does - it cannot
             change a summary, location, description, or attendee list; there is no argument for
-            any of those, and no other tool in this server that edits them either. If you want
+            any of those, and no other tool in this server that edits them either
+            (`set_event_reminders` and `set_event_availability` change those two). If you want
             to correct a meeting's title or add an attendee, this is not the tool and none
             currently exists for it - say so rather than calling this with the time unchanged
             and assuming something happened.
@@ -129,6 +165,39 @@ def register_calendar_write_tools(app: MCPServer, backend: Backend,
             return Calendar(backend).reschedule(
                 calendar_id=calendar_id, event_id=event_id, start=_boundary_node(start),
                 end=_boundary_node(end), send_updates=send_updates)
+
+    if policy_obj.allows("update_event"):
+        @tool(app, annotations=WRITE)
+        def set_event_reminders(event_id: str, reminders: Reminders | None = None,
+                                calendar_id: str = "primary",
+                                send_updates: SendUpdates = "none") -> dict[str, object]:
+            """Set this account's own reminders on an event, replacing the ones it has. Other
+            people's reminders are theirs and are not touched. `reminders` is up to five of
+            `{"method": "email" | "popup", "minutes": 0-40320}`; `[]` turns them off, and leaving
+            it out goes back to the calendar's defaults.
+
+            Nothing else about the event changes, nobody is notified unless you change
+            `send_updates`, and it is refused if the
+            event was edited at the same moment. For a repeating event, the id of one repeat
+            changes that repeat only."""
+            return Calendar(backend).change(
+                calendar_id=calendar_id, event_id=event_id,
+                body={"reminders": _reminders_node(reminders)}, send_updates=send_updates)
+
+        @tool(app, annotations=WRITE)
+        def set_event_availability(event_id: str, show_as: ShowAs,
+                                   calendar_id: str = "primary",
+                                   send_updates: SendUpdates = "none") -> dict[str, object]:
+            """Show an event as `busy` (it blocks the time) or `free` (it does not: a marker or
+            a reminder). This is what `find_free_time` and other people's scheduling see.
+
+            Nothing else about the event changes, nobody is notified unless you change
+            `send_updates`, and it is refused if the
+            event was edited at the same moment. For a repeating event, the id of one repeat
+            changes that repeat only."""
+            return Calendar(backend).change(
+                calendar_id=calendar_id, event_id=event_id,
+                body={"transparency": _transparency(show_as)}, send_updates=send_updates)
 
     if policy_obj.allows("respond_to_event"):
         @tool(app, annotations=WRITE)
@@ -163,7 +232,7 @@ def register_calendar_write_tools(app: MCPServer, backend: Backend,
     if policy_obj.allows("delete_event"):
         @tool(app, annotations=DESTRUCTIVE)
         def delete_event(event_id: str, calendar_id: str = "primary",
-                         send_updates: str = "all") -> dict[str, object]:
+                         send_updates: SendUpdates = "all") -> dict[str, object]:
             """Permanently DESTROY an event. Unlike Gmail's trash/untrash pair, Google's
             Calendar API has no trash or undelete for a deleted event - once this succeeds, the
             event is gone.

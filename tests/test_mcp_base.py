@@ -24,7 +24,9 @@ def _run(coro):
     (exc.AuthError("no cached credentials"), "no cached credentials"),
     (exc.ConflictError("etag mismatch"), "conflict: etag mismatch"),
     (exc.UnsupportedOperation("not implemented here"), "not implemented here"),
-    (exc.ApiError("Google API error 429"), "Google rejected the request: Google API error 429"),
+    (exc.ApiError("Google API error 429"), "the request to Google failed: Google API error 429"),
+    (exc.OutcomeUnknownError("Google API error 503"),
+     "not known whether this was done: Google API error 503"),
     (ValueError("bad order_by"), "invalid argument: bad order_by"),
 ])
 def test_errors_translates_every_rung_of_the_ladder_sync(raised, expect):
@@ -121,7 +123,7 @@ def test_errors_does_not_log_a_count_when_nothing_is_suspicious_sync(caplog):
     (exc.AuthError("no cached credentials"), "no cached credentials"),
     (exc.ConflictError("etag mismatch"), "conflict: etag mismatch"),
     (exc.UnsupportedOperation("not implemented here"), "not implemented here"),
-    (exc.ApiError("Google API error 500"), "Google rejected the request: Google API error 500"),
+    (exc.ApiError("Google API error 500"), "the request to Google failed: Google API error 500"),
     (ValueError("bad time range"), "invalid argument: bad time range"),
 ])
 def test_errors_translates_every_rung_of_the_ladder_async(raised, expect):

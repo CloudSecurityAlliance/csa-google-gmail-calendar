@@ -52,6 +52,7 @@ from .. import __version__
 from .._attachments import AttachmentPolicy, DownloadPolicy, check_directories_disjoint
 from ..backend import Backend
 from ..policy import Policy
+from ._capabilities import enabled_tools
 from ._config import settings_from_env
 from ._flavours import allowed_tool_names
 from ._tools import (
@@ -160,13 +161,14 @@ def create_server(backend: Backend | None, policy: Policy, flavour: str = "full"
     register_demo_tools(app)
     register_feedback_tools(app, settings, flavour)
 
-    # Flavour filtering, last: every tool above is registered under `Policy` alone, and this
-    # removes whatever the active flavour additionally excludes - see the module docstring for
+    # Filtering, last. A tool that must also read, without the capability to, goes
+    # (`_capabilities.ALSO_NEEDS`). Then the flavour: every tool above is registered under
+    # `Policy` alone, and this removes whatever the active flavour additionally excludes - see the module docstring for
     # why this is a post-hoc `remove_tool` pass rather than a filter threaded through every
     # `register_*_tools` call above. Raises for an unrecognised flavour before returning the
     # server to whatever caller was waiting on it.
     registered_names = frozenset(t.name for t in app._tool_manager.list_tools())
-    keep = allowed_tool_names(flavour, registered_names)
+    keep = allowed_tool_names(flavour, registered_names) & enabled_tools(policy.enabled)
     for name in sorted(registered_names - keep):
         app._tool_manager.remove_tool(name)
 

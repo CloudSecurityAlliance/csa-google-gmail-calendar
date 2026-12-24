@@ -25,18 +25,21 @@ from ...exceptions import PolicyError
 from ...mail import Mail
 from ._base import READ, tool
 from ._schemas import (
-    DraftPreviewOut,
+    DraftOut,
     GetAttachmentOut,
     HistoryOut,
+    ListDraftsOut,
     ListThreadsOut,
     MessageOut,
     ProfileOut,
     SearchMessagesOut,
     ThreadOut,
     WhoamiOut,
+    add_headers,
     decode_attachment_bytes,
-    draft_preview_out,
+    draft_out,
     history_out,
+    list_drafts_out,
     list_threads_out,
     message_out,
     profile_out,
@@ -52,8 +55,8 @@ def register_mail_read_tools(app: MCPServer, backend: Backend, policy_obj: polic
 
     if policy_obj.allows("search_messages"):
         @tool(app, annotations=READ)
-        def search_messages(query: str, limit: int = 25,
-                            page_token: str | None = None) -> SearchMessagesOut:
+        def search_messages(query: str, limit: int = 25, page_token: str | None = None,
+                            include_headers: bool = False) -> SearchMessagesOut:
             """Find messages with Gmail's own search syntax - NOT a free-text question. Plain
             words do a full-text match, but most useful searches need Gmail's operators:
 
@@ -75,6 +78,9 @@ def register_mail_read_tools(app: MCPServer, backend: Backend, policy_obj: polic
             Gmail's own search silently doing less than it looks like it should, not this tool.
 
             Returns message IDS and thread IDs only, never bodies - each id feeds `get_message`.
+            Pass `include_headers=true` to get each message's date, sender, to, cc and subject
+            as well, still with no body text: the way to list messages without reading them one
+            by one. It takes one extra request per message, so `limit` may be at most 100.
             An empty `messages` list means no message matched THIS query; it does not mean the
             mailbox is empty or that Gmail search itself is broken, and is not evidence the
             query syntax was wrong (a syntax mistake usually returns zero silently rather than
@@ -84,8 +90,12 @@ def register_mail_read_tools(app: MCPServer, backend: Backend, policy_obj: polic
             `truncated=true` means more results exist past `limit`; pass `next_page_token` as
             `page_token` to fetch the next page. Do not report a truncated result as if it were
             the complete answer - say how many more there are (`result_size_estimate`)."""
+            if include_headers and limit > 100:
+                raise ValueError("limit may be at most 100 with include_headers; use "
+                                 "next_page_token for more")
             raw = backend.search_messages(query=query, limit=limit, page_token=page_token)
-            return search_messages_out(raw)
+            out = search_messages_out(raw)
+            return add_headers(out, backend) if include_headers else out
 
     if policy_obj.allows("get_message"):
         @tool(app, annotations=READ)
@@ -194,46 +204,45 @@ def register_mail_read_tools(app: MCPServer, backend: Backend, policy_obj: polic
 
     if policy_obj.allows("list_drafts"):
         @tool(app, annotations=READ)
-        def list_drafts(limit: int = 25,
-                        page_token: str | None = None) -> dict[str, object]:
-            """List unsent drafts - a preview (subject, to, cc) each, never the full body,
-            since listing every draft's whole content is rarely what "what drafts do I have"
-            needs. Call `get_draft` for one draft's full content, `update_draft` to change it,
+        def list_drafts(limit: int = 25, page_token: str | None = None) -> ListDraftsOut:
+            """List unsent drafts - subject, to, cc and Google's short snippet (when it sends one) each, never the
+            full body, since listing every draft's whole content is rarely what "what drafts do
+            I have" needs. `preview_available=false` means the draft was sent or deleted while
+            this list was being made. Call `get_draft` for one draft's full content, `update_draft` to change it,
             or `send_draft` to send it as-is.
 
             `truncated=true` means more drafts exist past `limit`; pass `next_page_token` as
             `page_token` for the rest."""
             raw = backend.list_drafts(limit=limit, page_token=page_token)
-            token = raw.get("nextPageToken")
-            return {
-                "drafts": [draft_preview_out(d) for d in raw.get("drafts", [])],
-                "result_size_estimate": raw.get("resultSizeEstimate", 0),
-                "next_page_token": token,
-                "truncated": token is not None,
-            }
+            return list_drafts_out(raw, backend)
 
     if policy_obj.allows("get_draft"):
         @tool(app, annotations=READ)
-        def get_draft(draft_id: str) -> DraftPreviewOut:
-            """One draft's subject, to/cc, and body (truncated the same way `get_message`'s
-            body is - see `body_truncated`). `preview_available=false` means the draft's raw
-            content could not be parsed (rare - an empty or malformed draft); the draft still
+        def get_draft(draft_id: str, full_body: bool = False) -> DraftOut:
+            """One draft's subject, to/cc/bcc, attachments and body (shortened the same way
+            `get_message`'s is: see `body_truncated`, and pass `full_body=true` for all of it,
+            which you need before `update_draft`, because that replaces everything).
+            `preview_available=false` means Google returned no content for it; the draft still
             exists and can be sent or deleted regardless.
 
             Use `update_draft` to change it, `send_draft` to send it, or `delete_draft` to
             discard it - `delete_draft` is permanent, unlike every other disposal tool this
             server has."""
-            draft = backend.get_draft(draft_id=draft_id)
-            return draft_preview_out(draft)
+            return draft_out(backend.get_draft(draft_id=draft_id), full_body=full_body)
 
     if policy_obj.allows("list_history"):
         @tool(app, annotations=READ)
-        def list_history(start_history_id: str) -> HistoryOut:
+        def list_history(start_history_id: str,
+                         page_token: str | None = None) -> HistoryOut:
             """What changed in this mailbox since a known point - message adds/removes and
             label changes, without re-listing everything. `start_history_id` is a previous
             `historyId` you already have (from `get_profile`, `whoami`, or a prior
             `list_history` call's own `history_id`); the response's `history_id` is the new
             high-water mark to pass next time.
+
+            `truncated=true` means there are more changes: call again with the same
+            `start_history_id` and `next_page_token` as `page_token`. Until the last page,
+            `history_id` stays at the starting point, so saving it never skips anything.
 
             An empty `history` list with `history_id` unchanged from what you asked for means
             genuinely nothing has changed - not that tracking is broken. Google discards
@@ -241,7 +250,8 @@ def register_mail_read_tools(app: MCPServer, backend: Backend, policy_obj: polic
             old to be recognised is refused as not found, and the fix is to call `get_profile`
             for a fresh starting point and treat everything read from here on as new, not to
             retry the same id."""
-            raw = backend.list_history(start_history_id=start_history_id)
+            raw = backend.list_history(start_history_id=start_history_id,
+                                       page_token=page_token)
             return history_out(raw, start_history_id=start_history_id)
 
     if policy_obj.allows("get_profile"):

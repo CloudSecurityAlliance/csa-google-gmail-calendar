@@ -344,7 +344,8 @@ def test_list_threads_reports_a_next_page_token_when_truncated():
 def test_list_drafts_reports_a_next_page_token_when_truncated():
     """Fix round 2 (CINO 2026-09-25): list_drafts changed from a bare list to the same dict
     shape as list_threads, so a truncated page is distinguishable and continuable."""
-    fake = FakeBackend(drafts={"d1": {"id": "d1"}, "d2": {"id": "d2"}, "d3": {"id": "d3"}})
+    fake = FakeBackend(drafts={d: {"id": d, "message": {"id": f"m-{d}"}}
+                               for d in ("d1", "d2", "d3")})
     first = fake.list_drafts(limit=2)
     assert len(first["drafts"]) == 2
     assert first["resultSizeEstimate"] == 3

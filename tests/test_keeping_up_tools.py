@@ -41,7 +41,8 @@ def test_get_profile_and_whoami_are_absent_without_mail_read():
 def test_list_history_tool_reports_nothing_changed_against_an_empty_store():
     fake = FakeBackend()
     out = _call(_server(fake), "list_history", start_history_id="10")
-    assert out == {"history": [], "history_id": "10"}
+    assert out == {"history": [], "history_id": "10", "next_page_token": None,
+                   "truncated": False}
 
 
 def test_list_history_tool_reports_a_record_newer_than_start_history_id():

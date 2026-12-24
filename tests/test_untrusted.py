@@ -4,6 +4,8 @@ to leave to `_markdown.strip_suspicious` alone, which only ever runs on a messag
 subject, a `From` display name, an `AttachmentRef.filename`, an event summary, or an attendee
 name never goes through `_markdown` at all - `scrub` is the only seam all of them share.
 """
+import pytest
+
 from csa_google_gmail_calendar.mcp import _untrusted
 
 BIDI_RLO = "\u202e"
@@ -42,10 +44,29 @@ def test_neutralise_defuses_a_mid_document_bom():
     assert BOM not in cleaned
 
 
-def test_neutralise_keeps_tab_newline_and_bare_cr():
-    text = "line one\nline two\ttabbed\rline three"
-    cleaned = _untrusted.neutralise(text)
-    assert cleaned == text
+def test_neutralise_keeps_tab_newline_and_crlf():
+    text = "line one\nline two\ttabbed\r\nline three"
+    assert _untrusted.neutralise(text) == text
+    assert _untrusted.suspicious_count(text) == 0
+
+
+@pytest.mark.parametrize("raw,shown", [
+    ("safe\revil", "safe\N{SYMBOL FOR CARRIAGE RETURN}evil"),
+    ("a\x9b2Kb", "a\N{REPLACEMENT CHARACTER}2Kb"),
+    ("hi\U000E0041\U000E0042", "hi" + "\N{REPLACEMENT CHARACTER}" * 2),
+])
+def test_neutralise_shows_what_would_otherwise_be_hidden(raw, shown):
+    """A bare return overwrites its line, U+009B starts a terminal command, and tag characters
+    are invisible text (#63)."""
+    assert _untrusted.neutralise(raw) == shown
+    assert _untrusted.suspicious_count(raw) == shown.count("\N{REPLACEMENT CHARACTER}") + (
+        shown.count("\N{SYMBOL FOR CARRIAGE RETURN}"))
+
+
+def test_neutralise_keeps_the_flag_of_scotland():
+    flag = "\U0001F3F4" + "".join(chr(0xE0000 + ord(c)) for c in "gbsct") + "\U000E007F"
+    assert _untrusted.neutralise(f"from {flag}") == f"from {flag}"
+    assert "\U000E0067" not in _untrusted.neutralise("\U000E0067\U000E0062")
 
 
 def test_scrub_walks_nested_structures_and_defuses_bidi_everywhere():

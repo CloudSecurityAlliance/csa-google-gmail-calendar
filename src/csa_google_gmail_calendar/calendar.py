@@ -103,9 +103,14 @@ class Calendar:
             raise ValueError("start and end each need a 'dateTime' or a 'date'.")
         if end_dt < start_dt:
             raise ValueError(f"end ({end!r}) is before start ({start!r}).")
+        return self.change(calendar_id=calendar_id, event_id=event_id,
+                           body={"start": start, "end": end}, send_updates=send_updates)
+
+    def change(self, *, calendar_id: str, event_id: str, body: dict[str, Any],
+               send_updates: str) -> dict[str, Any]:
+        """Replace only the fields in `body`, refusing if the event changed since it was read."""
         event = self._b.get_event(calendar_id=calendar_id, event_id=event_id)
-        return self._b.update_event(calendar_id=calendar_id, event_id=event_id,
-                                    body={"start": start, "end": end},
+        return self._b.update_event(calendar_id=calendar_id, event_id=event_id, body=body,
                                     etag=event.get("etag"), send_updates=send_updates)
 
     def find_free(self, *, time_min: str, time_max: str,
