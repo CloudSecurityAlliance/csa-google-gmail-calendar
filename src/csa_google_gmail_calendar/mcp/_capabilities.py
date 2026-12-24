@@ -57,6 +57,7 @@ TOOL_CAPABILITIES: dict[str, str | None] = {
     "whoami": "mail.read",
     # --- Gmail organising/composing (task 11, `_tools/mail_write.py`) - policy.MAIL_WRITE ---
     "create_draft": "mail.write",
+    "draft_reply": "mail.write",
     "update_draft": "mail.write",
     "delete_draft": "mail.write",  # irreversible, but MAIL_WRITE per policy._GATES's own note
     "modify_message_labels": "mail.write",
@@ -91,6 +92,8 @@ TOOL_CAPABILITIES: dict[str, str | None] = {
     # event's time only, nothing else about it.
     "reschedule_event": "calendar.write",
     "respond_to_event": "calendar.write",
+    "set_event_reminders": "calendar.write",
+    "set_event_availability": "calendar.write",
     # --- Calendar delete (task 12, `_tools/calendar_write.py`) - policy.CALENDAR_DELETE,
     # OFF by default (see policy.DEFAULT_ENABLED) ---
     "delete_event": "calendar.delete",
@@ -106,6 +109,22 @@ TOOL_CAPABILITIES: dict[str, str | None] = {
     "demonstration_plan": None,
     "report_a_problem": None,
 }
+
+
+#: Tools that read before they write, and what that read needs. Without it they could only ever
+#: refuse, so they are not offered: a listed tool is a promise that it can work.
+ALSO_NEEDS: dict[str, str] = {
+    **dict.fromkeys(("reply", "reply_all", "forward", "draft_reply"), "mail.read"),
+    **dict.fromkeys(("reschedule_event", "set_event_reminders", "set_event_availability"),
+                    "calendar.read"),
+}
+
+
+def enabled_tools(enabled: frozenset[str]) -> frozenset[str]:
+    """Every tool that can do its whole job with these capabilities."""
+    return frozenset(
+        name for name, capability in TOOL_CAPABILITIES.items()
+        if {capability, ALSO_NEEDS.get(name)} - {None} <= enabled)
 
 
 def reachable_capabilities() -> frozenset[str]:

@@ -20,7 +20,7 @@ what that class is for.
 from __future__ import annotations
 
 import email.utils
-from typing import Any
+from dataclasses import dataclass
 
 from mcp.server import MCPServer
 
@@ -31,11 +31,60 @@ from ...backend import Backend
 from ...exceptions import PolicyError
 from ...mail import Mail
 from ._base import WRITE, tool
-from ._schemas import ensure_fwd_prefix, ensure_re_prefix, header
+from ._schemas import (
+    Threading,
+    ensure_fwd_prefix,
+    ensure_re_prefix,
+    header,
+    threading_headers,
+)
 
 
-def _headers(raw_message: dict[str, Any]) -> list[dict[str, Any]]:
-    return (raw_message.get("payload") or {}).get("headers") or []
+@dataclass(frozen=True)
+class Reply:
+    """Who a reply goes to, and what ties it to its conversation."""
+    to: list[str]
+    cc: list[str] | None
+    subject: str
+    thread_id: str
+    threading: Threading
+
+
+def compose_reply(backend: Backend, message_id: str, *, everyone: bool) -> Reply:
+    """Work out a reply to `message_id`, to its sender or to everyone on it except this
+    account. One function for `reply`, `reply_all` and `draft_reply`, so a reply that was
+    reviewed as a draft goes to the same people as one sent directly."""
+    message = backend.get_message(message_id=message_id, fmt="metadata")
+    headers = (message.get("payload") or {}).get("headers") or []
+    sender = email.utils.parseaddr(header(headers, "From"))[1]
+    cc: list[str] = []
+    if everyone:
+        me = (backend.get_profile().get("emailAddress") or "").strip().lower()
+        seen = {me}
+
+        def new(name: str) -> list[str]:
+            found = []
+            for _, address in email.utils.getaddresses([header(headers, name)]):
+                key = address.strip().lower()
+                if key and key not in seen:
+                    seen.add(key)
+                    found.append(address)
+            return found
+
+        to = [*new("From"), *new("To")]
+        cc = new("Cc")
+        if not to:
+            raise PolicyError(
+                "reply_all has nobody left to send to once your own address "
+                f"({me or 'unknown'}) is excluded from the original message's "
+                "From/To/Cc - it would otherwise send a reply to nobody but yourself")
+    elif sender:
+        to = [sender]
+    else:
+        raise PolicyError(f"message {message_id!r} has no readable From address to reply to")
+    return Reply(to=to, cc=cc or None, subject=ensure_re_prefix(header(headers, "Subject")),
+                 thread_id=message.get("threadId", message_id),
+                 threading=threading_headers(headers))
 
 
 def register_mail_send_tools(app: MCPServer, backend: Backend, policy_obj: policy_mod.Policy,
@@ -80,20 +129,12 @@ def register_mail_send_tools(app: MCPServer, backend: Backend, policy_obj: polic
             original already had one), and `In-Reply-To`/`References` are set from the
             original's `Message-ID` so mail clients (including Gmail's own) group this with the
             conversation instead of starting a new one. Sent within the same thread as the
-            original - irreversible once sent."""
-            raw_message = backend.get_message(message_id=message_id)
-            headers = _headers(raw_message)
-            thread_id = raw_message.get("threadId", message_id)
-            from_addr = email.utils.parseaddr(header(headers, "From"))[1]
-            if not from_addr:
-                raise PolicyError(
-                    f"message {message_id!r} has no readable From address to reply to")
-            subject = ensure_re_prefix(header(headers, "Subject"))
-            message_id_header = header(headers, "Message-ID") or None
-            raw = _mime.build([from_addr], subject, body, attachments=attachments,
-                              attach_policy=attach_policy, in_reply_to=message_id_header,
-                              references=message_id_header)
-            return backend.reply_message(raw=raw, thread_id=thread_id)
+            original - irreversible once sent. To let the person check it first, use
+            `draft_reply`."""
+            r = compose_reply(backend, message_id, everyone=False)
+            raw = _mime.build(r.to, r.subject, body, attachments=attachments,
+                              attach_policy=attach_policy, **r.threading)
+            return backend.reply_message(raw=raw, thread_id=r.thread_id)
 
     if policy_obj.allows("reply_all_message"):
         @tool(app, annotations=WRITE)
@@ -110,47 +151,12 @@ def register_mail_send_tools(app: MCPServer, backend: Backend, policy_obj: polic
             wrong people.
 
             Threading is identical to `reply` (one `Re:` prefix, `In-Reply-To`/`References`
-            from the original `Message-ID`). Irreversible once sent."""
-            raw_message = backend.get_message(message_id=message_id)
-            headers = _headers(raw_message)
-            thread_id = raw_message.get("threadId", message_id)
-            profile = backend.get_profile()
-            me = (profile.get("emailAddress") or "").strip().lower()
-            from_addr = email.utils.parseaddr(header(headers, "From"))[1]
-            to_candidates = [addr for _, addr in
-                            email.utils.getaddresses([header(headers, "To")]) if addr]
-            cc_candidates = [addr for _, addr in
-                            email.utils.getaddresses([header(headers, "Cc")]) if addr]
-
-            seen: set[str] = set()
-            to_final: list[str] = []
-            for addr in ([from_addr, *to_candidates]):
-                key = addr.strip().lower()
-                if not addr or key == me or key in seen:
-                    continue
-                seen.add(key)
-                to_final.append(addr)
-
-            cc_final: list[str] = []
-            for addr in cc_candidates:
-                key = addr.strip().lower()
-                if not addr or key == me or key in seen:
-                    continue
-                seen.add(key)
-                cc_final.append(addr)
-
-            if not to_final:
-                raise PolicyError(
-                    "reply_all has nobody left to send to once your own address "
-                    f"({me or 'unknown'}) is excluded from the original message's "
-                    "From/To/Cc - it would otherwise send a reply to nobody but yourself")
-
-            subject = ensure_re_prefix(header(headers, "Subject"))
-            message_id_header = header(headers, "Message-ID") or None
-            raw = _mime.build(to_final, subject, body, cc=cc_final or None,
-                              attachments=attachments, attach_policy=attach_policy,
-                              in_reply_to=message_id_header, references=message_id_header)
-            return backend.reply_all_message(raw=raw, thread_id=thread_id)
+            from the original `Message-ID`). Irreversible once sent; `draft_reply` with
+            `reply_to_everyone=true` makes the same reply as a draft to check first."""
+            r = compose_reply(backend, message_id, everyone=True)
+            raw = _mime.build(r.to, r.subject, body, cc=r.cc, attachments=attachments,
+                              attach_policy=attach_policy, **r.threading)
+            return backend.reply_all_message(raw=raw, thread_id=r.thread_id)
 
     if policy_obj.allows("forward_message"):
         @tool(app, annotations=WRITE)

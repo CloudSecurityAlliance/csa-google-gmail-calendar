@@ -17,9 +17,8 @@ and paths where it does (its audience is the person deciding what to touch on th
 machine); this tool's audience is a public issue tracker, and the bar here is stricter on
 purpose - same discipline as that tool's own docstring states for the opposite direction.
 
-No network call. Checking PyPI for a newer release from inside a stdio server would be a
-surprising thing for a diagnostic tool to do, and would fail on exactly the offline or
-restricted machines most likely to need one; the checklist says how to check instead.
+One network call, to PyPI, to say whether this version is the latest; no detail of the user or
+the machine goes with it. Offline, the report is still made and says it could not check.
 """
 from __future__ import annotations
 
@@ -33,7 +32,7 @@ from mcp.server import MCPServer
 from ... import __version__
 from .._config import Settings
 from .._environment import describe_environment
-from ._base import LOCAL_READ, tool
+from ._base import READ, tool
 
 ISSUES_URL = "https://github.com/CloudSecurityAlliance/csa-google-gmail-calendar/issues"
 
@@ -60,10 +59,11 @@ def _mcp_sdk_version() -> str | None:
 
 def register_feedback_tools(app: MCPServer, settings: Settings, flavour: str) -> None:
 
-    @tool(app, annotations=LOCAL_READ)
+    @tool(app, annotations=READ)
     def report_a_problem() -> dict[str, Any]:
         """Assemble a bug report for this server: version, OS, Python, and the active
-        capabilities/flavour - no ids, no addresses, no credentials.
+        capabilities/flavour - no ids, no addresses, no credentials. Asks PyPI whether this
+        version is the latest.
 
         Use this when the user says something is broken, wrong, or missing, or asks how to
         report it. Show them the `report` field and `new_issue_url`, and check the

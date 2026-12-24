@@ -259,6 +259,13 @@ def needs_reconsent(granted: list[str], required: list[str]) -> bool:
     return False
 
 
+#: The two ways a person can sign in, in the order to try them. Shared, so that no message
+#: tells somebody to run something that is not a command (#54). `--force` because the cached
+#: token can look usable and still have been refused by Google.
+SIGN_IN_AGAIN = ("Call the `authenticate` tool, or run `csa-google-gmail-calendar login "
+                 "--force` in a terminal, then try again.")
+
+
 class ScopesMissingError(AuthError):
     """A cached token exists and is loadable, but is short of scopes.
 
@@ -274,7 +281,7 @@ class ScopesMissingError(AuthError):
         super().__init__(
             f"cached credentials lack {len(self.scopes)} required scope(s): {leaves}. The token "
             f"itself is present and valid - it was issued before this version needed that "
-            f"scope - so this is a re-consent, not a lost login.")
+            f"scope - so this is a re-consent, not a lost login. {SIGN_IN_AGAIN}")
 
 
 def _read_cached(token_path: str, required: list[str], *,
@@ -298,7 +305,7 @@ def _read_cached(token_path: str, required: list[str], *,
     except (ValueError, GoogleAuthError) as e:
         # Generic message: don't interpolate the cause (may echo token material). The
         # original is preserved via `from e` for debugging (#19).
-        raise AuthError("could not load cached credentials") from e
+        raise AuthError("could not load cached credentials. " + SIGN_IN_AGAIN) from e
     granted = list(creds.scopes or [])
     missing = [s for s in required if s not in set(granted)]
     if missing and explain_missing_scopes:
@@ -323,9 +330,8 @@ def _refresh(creds: Credentials) -> None:
         # refresh" and no next step. Still generic and still doesn't interpolate `e` - the
         # remedy costs nothing to state and carries no token material, unlike the cause would.
         raise AuthError(
-            "could not refresh cached credentials - the refresh token is expired or was "
-            "revoked. Re-authenticate: run this package's interactive OAuth login "
-            "(auth.load_credentials) again to obtain a new token.") from e
+            "could not refresh cached credentials - the sign-in has expired or was revoked. "
+            + SIGN_IN_AGAIN) from e
 
 
 _WINDOWS = os.name == "nt"
@@ -723,7 +729,7 @@ def load_cached_credentials(token_path: str, required: list[str]) -> Credentials
     """
     token_path = os.path.expanduser(token_path)
     if not os.path.exists(token_path):
-        raise AuthError("no cached credentials")
+        raise AuthError("no cached credentials - nobody has signed in yet. " + SIGN_IN_AGAIN)
     # `_read_cached` raises `ScopesMissingError` (naming the scopes) rather than returning
     # None for a scope-short token, so a None here means only "nothing loadable".
     creds = _read_cached(token_path, required, explain_missing_scopes=True)
@@ -739,14 +745,15 @@ def load_cached_credentials(token_path: str, required: list[str]) -> Credentials
         # short" bug `ScopesMissingError` exists to prevent - this is the guard against that,
         # not a path this test suite can reach honestly (forcing it would mean mocking
         # `_read_cached` itself, which tests the mock, not this function).
-        raise AuthError("no usable cached credentials")
+        raise AuthError("no usable cached credentials. " + SIGN_IN_AGAIN)
     if creds.valid:
         return creds
     if creds.expired and creds.refresh_token:
         _refresh(creds)
         _write_token(token_path, creds)     # persist the refreshed token
         return creds
-    raise AuthError("cached credentials are invalid and cannot be refreshed")
+    raise AuthError(
+        "cached credentials are invalid and cannot be refreshed. " + SIGN_IN_AGAIN)
 
 
 # An env var NAME and a file path below, neither a credential.

@@ -219,6 +219,12 @@ def _catalogue(run_id: str) -> list[_CatalogueEntry]:
              "Download the attachment just sent - the one attachment operation Gmail's API "
              "has; there is no upload tool because there is no attachments.upload endpoint to "
              "call.", requires=("send_message", "get_message")),
+        _step("draft_reply", {"message_id": "<the message id from send_message above>",
+                              "body": "Demo reply, as a draft."},
+             "Compose tier: a reply prepared for somebody to check, inside its conversation. "
+             "Nothing is sent.", requires=("send_message",)),
+        _step("delete_draft", {"draft_id": "<the draft id from draft_reply above>"},
+             "Disposal of the reply draft.", requires=("draft_reply",)),
         _step("reply", {"message_id": "<the message id from send_message above>",
                        "body": "Demo reply - self-addressed because the original was."},
              "Sending tier: reply resolves its own recipient from the original message's "
@@ -310,6 +316,12 @@ def _catalogue(run_id: str) -> list[_CatalogueEntry]:
               "end": rescheduled_end, "send_updates": "none"},
              "Move the scratch event - reschedule_event changes only start/end, nothing else.",
              requires=("create_event",)),
+        _step("set_event_reminders",
+             {"event_id": "<the same event id>",
+              "reminders": [{"method": "popup", "minutes": 10}]},
+             "Change only this account's own reminders.", requires=("create_event",)),
+        _step("set_event_availability", {"event_id": "<the same event id>", "show_as": "free"},
+             "Stop the scratch event blocking the time.", requires=("create_event",)),
         _step("respond_to_event",
              {"event_id": "<the same event id>", "response": "accepted",
               "comment": "Demo self-RSVP"},

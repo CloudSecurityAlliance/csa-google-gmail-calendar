@@ -16,16 +16,25 @@ rather than the leading-underscore, copy-on-construct fields the sibling project
 """
 from __future__ import annotations
 
+import base64
 import copy
+import email
+import email.policy
+import http.client
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
+from email.message import Message
 from typing import Any, Protocol
 
+import httplib2
+from google.auth import exceptions as google_auth_exc
 from google.auth.credentials import Credentials
 from googleapiclient import discovery
 from googleapiclient.errors import HttpError
 
 from ._mime import upload_strategy
+from .auth import SIGN_IN_AGAIN
 from .exceptions import (
     AccessError,
     ApiError,
@@ -33,8 +42,14 @@ from .exceptions import (
     ConflictError,
     CsaGoogleError,
     NotFoundError,
+    OutcomeUnknownError,
     UnsupportedOperation,
 )
+
+#: Google's own default page for `users.history.list`.
+HISTORY_PAGE = 100
+#: 5,000 calendars. A stop for an answer that never ends, not a limit anyone should meet.
+_MAX_CALENDAR_PAGES = 20
 
 
 class Backend(Protocol):
@@ -60,11 +75,13 @@ class Backend(Protocol):
     def list_drafts(self, *, limit: int = 25,
                     page_token: str | None = None) -> dict[str, Any]: ...
     def get_draft(self, *, draft_id: str) -> dict[str, Any]: ...
-    def list_history(self, *, start_history_id: str) -> dict[str, Any]: ...
+    def list_history(self, *, start_history_id: str,
+                     page_token: str | None = None) -> dict[str, Any]: ...
     def get_profile(self) -> dict[str, Any]: ...
     # --- mail: reversible writes ---
-    def create_draft(self, *, raw: str) -> dict[str, Any]: ...
-    def update_draft(self, *, draft_id: str, raw: str) -> dict[str, Any]: ...
+    def create_draft(self, *, raw: str, thread_id: str | None = None) -> dict[str, Any]: ...
+    def update_draft(self, *, draft_id: str, raw: str,
+                     thread_id: str | None = None) -> dict[str, Any]: ...
     def delete_draft(self, *, draft_id: str) -> dict[str, Any]: ...
     def modify_message_labels(self, *, message_id: str, add: list[str] | None = None,
                               remove: list[str] | None = None) -> dict[str, Any]: ...
@@ -92,7 +109,8 @@ class Backend(Protocol):
     def get_calendar(self, *, calendar_id: str) -> dict[str, Any]: ...
     def list_events(self, *, calendar_id: str = "primary", time_min: str | None = None,
                     time_max: str | None = None, query: str | None = None,
-                    limit: int = 25, page_token: str | None = None) -> dict[str, Any]: ...
+                    limit: int = 25, page_token: str | None = None,
+                    expand_recurring: bool = False) -> dict[str, Any]: ...
     def get_event(self, *, calendar_id: str, event_id: str) -> dict[str, Any]: ...
     def query_freebusy(self, *, time_min: str, time_max: str,
                        calendar_ids: list[str]) -> dict[str, Any]: ...
@@ -194,6 +212,39 @@ def _message_haystack(message: dict[str, Any]) -> str:
     return " ".join(parts).lower()
 
 
+def _part_resource(part: Message, ids: list[int]) -> dict[str, Any]:
+    """One part of a parsed message in the shape Gmail returns it."""
+    resource: dict[str, Any] = {
+        "mimeType": part.get_content_type(), "filename": part.get_filename() or "",
+        "headers": [{"name": k, "value": str(v)} for k, v in part.items()]}
+    if part.is_multipart():
+        children = part.get_payload()
+        resource["parts"] = [_part_resource(c, ids) for c in children if isinstance(c, Message)]
+        resource["body"] = {"size": 0}
+        return resource
+    content = part.get_payload(decode=True)
+    data = content if isinstance(content, bytes) else b""
+    resource["body"] = {"size": len(data)}
+    if resource["filename"]:
+        ids.append(len(ids) + 1)
+        resource["body"]["attachmentId"] = f"att{ids[-1]}"
+    else:
+        resource["body"]["data"] = base64.urlsafe_b64encode(data).decode().rstrip("=")
+    return resource
+
+
+def _payload_of(raw: str) -> dict[str, Any]:
+    """What Gmail stores for a `raw` message: it hands back a parsed `payload`, never `raw`,
+    unless asked for the raw format (#49)."""
+    message = email.message_from_bytes(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)),
+                                       policy=email.policy.default)
+    return _part_resource(message, [])
+
+
+def _without_raw(message: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in copy.deepcopy(message).items() if k != "raw"}
+
+
 class FakeBackend:
     """In-memory `Backend` double. Every seed store defaults to an empty container built here
     (never as a mutable default argument) so two instances never share state.
@@ -263,12 +314,17 @@ class FakeBackend:
         return result
 
     def get_message(self, *, message_id: str, fmt: str = "full") -> dict[str, Any]:
-        # `fmt` is accepted for interface parity with the real API (full/metadata/minimal) but
-        # unused here: the fake always holds and returns whatever was seeded. A task that needs
-        # format-dependent trimming can extend this without touching the signature.
-        if message_id not in self.messages:
+        # A draft's message is readable by its message id too, as on Gmail.
+        drafts = {d["message"]["id"]: d["message"] for d in self.drafts.values()
+                  if "id" in d.get("message", {})}
+        found = self.messages.get(message_id) or drafts.get(message_id)
+        if found is None:
             raise NotFoundError(message_id)
-        return copy.deepcopy(self.messages[message_id])
+        message = _without_raw(found)
+        if fmt == "metadata":       # headers and no body, as Gmail answers it
+            payload = message.get("payload") or {}
+            message["payload"] = {k: payload[k] for k in ("mimeType", "headers") if k in payload}
+        return message
 
     def _thread_messages(self, thread_id: str) -> list[dict[str, Any]]:
         return [m for m in self.messages.values() if m.get("threadId") == thread_id]
@@ -315,7 +371,10 @@ class FakeBackend:
         drafts = list(self.drafts.values())
         offset = int(page_token) if page_token else 0
         page = drafts[offset:offset + limit]
-        result: dict[str, Any] = {"drafts": [copy.deepcopy(d) for d in page],
+        # Ids only, as Gmail answers it: `users.drafts.list` carries no headers or body.
+        result: dict[str, Any] = {"drafts": [
+            {"id": d["id"], "message": {k: d["message"][k] for k in ("id", "threadId")
+                                        if k in d["message"]}} for d in page],
                                   "resultSizeEstimate": len(drafts)}
         if offset + limit < len(drafts):
             result["nextPageToken"] = str(offset + limit)
@@ -324,9 +383,11 @@ class FakeBackend:
     def get_draft(self, *, draft_id: str) -> dict[str, Any]:
         if draft_id not in self.drafts:
             raise NotFoundError(draft_id)
-        return copy.deepcopy(self.drafts[draft_id])
+        draft = self.drafts[draft_id]
+        return {"id": draft["id"], "message": _without_raw(draft["message"])}
 
-    def list_history(self, *, start_history_id: str) -> dict[str, Any]:
+    def list_history(self, *, start_history_id: str,
+                     page_token: str | None = None) -> dict[str, Any]:
         """Task 13 (deferred from task 3 - see that task's own report): a real `history` store
         now backs this, so "something changed" is a testable branch and not only "nothing did".
 
@@ -350,7 +411,13 @@ class FakeBackend:
         matching = sorted((h for h in self.history if int(h.get("id", 0)) > start),
                           key=lambda h: int(h["id"]))
         latest = max((int(h.get("id", 0)) for h in self.history), default=start)
-        return {"history": copy.deepcopy(matching), "historyId": str(max(latest, start))}
+        offset = int(page_token) if page_token else 0
+        page = matching[offset:offset + HISTORY_PAGE]
+        result: dict[str, Any] = {"history": copy.deepcopy(page),
+                                  "historyId": str(max(latest, start))}
+        if offset + HISTORY_PAGE < len(matching):
+            result["nextPageToken"] = str(offset + HISTORY_PAGE)
+        return result
 
     def get_profile(self) -> dict[str, Any]:
         # Decision (item 6, CINO 2026-09-25): raise rather than return {}. The real
@@ -366,17 +433,29 @@ class FakeBackend:
 
     # --- mail: reversible writes ------------------------------------------
 
-    def create_draft(self, *, raw: str) -> dict[str, Any]:
+    def create_draft(self, *, raw: str, thread_id: str | None = None) -> dict[str, Any]:
         draft_id = self._next_id("draft")
-        draft = {"id": draft_id, "message": {"raw": raw}}
-        self.drafts[draft_id] = draft
-        return copy.deepcopy(draft)
+        self.drafts[draft_id] = {"id": draft_id, "message": self._draft_message(raw, thread_id)}
+        return self._draft_reference(draft_id)
 
-    def update_draft(self, *, draft_id: str, raw: str) -> dict[str, Any]:
+    def _draft_message(self, raw: str, thread_id: str | None) -> dict[str, Any]:
+        message_id = self._next_id("msg")
+        return {"id": message_id, "threadId": thread_id or message_id, "labelIds": ["DRAFT"],
+                "raw": raw, "payload": _payload_of(raw)}
+
+    def _draft_reference(self, draft_id: str) -> dict[str, Any]:
+        """What Gmail returns for a draft it saved: ids and labels, not the content."""
+        message = self.drafts[draft_id]["message"]
+        return {"id": draft_id, "message": {k: copy.deepcopy(message[k])
+                                            for k in ("id", "threadId", "labelIds")}}
+
+    def update_draft(self, *, draft_id: str, raw: str,
+                     thread_id: str | None = None) -> dict[str, Any]:
         if draft_id not in self.drafts:
             raise NotFoundError(draft_id)
-        self.drafts[draft_id]["message"] = {"raw": raw}
-        return copy.deepcopy(self.drafts[draft_id])
+        # Gmail gives the new content a new message id, and a new conversation unless told one.
+        self.drafts[draft_id]["message"] = self._draft_message(raw, thread_id)
+        return self._draft_reference(draft_id)
 
     def delete_draft(self, *, draft_id: str) -> dict[str, Any]:
         if draft_id not in self.drafts:
@@ -462,7 +541,7 @@ class FakeBackend:
         # message's id - matching Gmail's own documented behaviour for a new conversation.
         resolved_thread_id = thread_id or message_id
         message = {"id": message_id, "threadId": resolved_thread_id,
-                   "labelIds": ["SENT"], "raw": raw}
+                   "labelIds": ["SENT"], "raw": raw, "payload": _payload_of(raw)}
         self.messages[message_id] = message
         self.threads.setdefault(resolved_thread_id, {})
         self.sent.append(copy.deepcopy(message))
@@ -471,7 +550,7 @@ class FakeBackend:
         # test against the old return value and fail against the real API - exactly the
         # divergence this pairing exists to catch. `self.sent` already carries the full
         # message, `raw` included, for whatever a test needs it for; the return value does not.
-        return {k: v for k, v in copy.deepcopy(message).items() if k != "raw"}
+        return {k: copy.deepcopy(message[k]) for k in ("id", "threadId", "labelIds")}
 
     def send_message(self, *, raw: str) -> dict[str, Any]:
         return self._send(raw=raw, thread_id=None)
@@ -479,9 +558,11 @@ class FakeBackend:
     def send_draft(self, *, draft_id: str) -> dict[str, Any]:
         if draft_id not in self.drafts:
             raise NotFoundError(draft_id)
-        raw = self.drafts[draft_id]["message"].get("raw", "")
-        del self.drafts[draft_id]
-        return self._send(raw=raw, thread_id=None)
+        message = self.drafts.pop(draft_id)["message"]
+        # The conversation a draft belongs to survives being sent, when it is a real one.
+        thread_id = message.get("threadId")
+        return self._send(raw=message.get("raw", ""),
+                          thread_id=thread_id if thread_id in self.threads else None)
 
     def reply_message(self, *, raw: str, thread_id: str) -> dict[str, Any]:
         if thread_id not in self.threads:
@@ -512,9 +593,12 @@ class FakeBackend:
 
     def list_events(self, *, calendar_id: str = "primary", time_min: str | None = None,
                     time_max: str | None = None, query: str | None = None,
-                    limit: int = 25, page_token: str | None = None) -> dict[str, Any]:
+                    limit: int = 25, page_token: str | None = None,
+                    expand_recurring: bool = False) -> dict[str, Any]:
         matches = [e for e in self.events.values()
                   if e.get("calendarId", "primary") == calendar_id]
+        if expand_recurring:
+            matches = [i for e in matches for i in e.get("_instances", [e])]
         if query:
             matches = [e for e in matches if query.lower() in
                       (e.get("summary", "") + " " + e.get("description", "")).lower()]
@@ -543,6 +627,12 @@ class FakeBackend:
                 if start is None or start < upper:
                     kept.append(e)
             matches = kept
+        if expand_recurring:
+            # Google expands the series on its side. Here the occurrences are seeded, under
+            # `_instances`, and the window filter runs on them instead of on the series.
+            matches = [e for e in matches if e.get("status") != "cancelled"]
+            matches.sort(key=lambda e: _event_boundary(e.get("start"))
+                         or datetime.min.replace(tzinfo=UTC))
         # Real events.list returns items under "items"; matching that key name rather than
         # inventing "events" avoids one more silent divergence from the API this fake stands in
         # for. Paginated the same way search_messages/list_threads are (Fix round 1, CINO
@@ -685,7 +775,21 @@ class FakeBackend:
         return {}  # mirrors Google's empty 204 body for a successful delete
 
 
-def _map_http_error(exc: HttpError) -> CsaGoogleError:
+def _is_rate_limit(exc: HttpError) -> bool:
+    """Gmail and Calendar report many of their limits as 403, not 429. Told apart by the
+    machine-readable reason, or "wait a minute" reads as "you may not do this"."""
+    try:
+        errors = json.loads(exc.content)["error"]["errors"]
+        return any(e["reason"] in _RATE_LIMITS for e in errors)
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+_RATE_LIMITS = frozenset({"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded",
+                          "dailyLimitExceeded"})
+
+
+def _map_http_error(exc: HttpError, *, changes: bool) -> CsaGoogleError:
     """Translate a googleapiclient `HttpError` into this project's own exception hierarchy, by
     HTTP status. `exc.reason` is already Google's parsed `error.message` field (`HttpError`
     extracts it from the response body itself, in `_get_reason`) - never the raw body, which
@@ -697,45 +801,76 @@ def _map_http_error(exc: HttpError) -> CsaGoogleError:
     request" is what tells a caller what actually happened and what to do next (re-fetch,
     then retry) - a generic conflict message would leave that caller guessing.
 
-    429 and 5xx are `ApiError` with an explicit note that a retry may succeed - this project
-    does not add a retry layer of its own (see `ApiBackend`'s docstring for why), so that note
-    is the only signal a caller gets that the failure might be transient.
+    429 means Google turned the request away, so trying later is safe for a change too. A 5xx
+    says nothing of the kind: a message may already have gone out. So for a change it is
+    `OutcomeUnknownError`, which says to look first, and only for a read is it "try again".
     """
     status = exc.resp.status
     message = exc.reason or "no error message provided"
     detail = f"Google API error {status}: {message}"
     if status == 404:
         return NotFoundError(detail)
+    if status == 429 or (status == 403 and _is_rate_limit(exc)):
+        return ApiError(f"{detail} - too many requests; nothing was done. Wait, then try again")
     if status == 403:
         return AccessError(detail)
     if status == 401:
-        return AuthError(detail)
+        return AuthError(f"{detail}. {SIGN_IN_AGAIN}")
     if status == 412:
         return ConflictError(
             f"{detail} - the resource changed underneath this request (etag mismatch); "
             f"re-fetch it and retry with the new etag")
     if status == 409:
         return ConflictError(detail)
-    if status == 429 or status >= 500:
-        return ApiError(f"{detail} - a retry may succeed")
+    if status >= 500:
+        return OutcomeUnknownError(f"{detail}. {_MAYBE_DONE}") if changes else ApiError(
+            f"{detail} - Google had a problem; trying again may work")
     return ApiError(detail)
 
 
-def _translate(call: Callable[[], Any]) -> Any:
-    """Every `ApiBackend` method routes its `.execute()` through this, so an `HttpError`
-    reaching a caller (and, past that, the MCP layer, where it would otherwise become an
-    `UnexpectedToolError` whose message the SDK suppresses) always arrives translated."""
+_MAYBE_DONE = ("The change may have been made. Do not repeat it yet: look first (for mail, "
+               "search `in:sent newer_than:1d`; for an event, list that day), because "
+               "repeating a send or an invitation emails people twice.")
+
+#: Failures from before anything was sent: no route to Google, or no fresh access token.
+_NEVER_SENT = (httplib2.ServerNotFoundError, ConnectionRefusedError,
+               google_auth_exc.TransportError)
+
+
+def _execute(request: Any, *, changes: bool | None = None) -> Any:
+    """Run one Google request and translate every way it can fail.
+
+    Every `ApiBackend` method goes through here, so a caller never sees a raw library
+    exception, which the MCP layer would report as "Error executing tool" with no reason.
+
+    `changes` defaults to anything but a GET. The one read that is a POST, `freebusy.query`,
+    says so itself; a new call that forgets is treated as a change, the careful direction.
+    """
+    if changes is None:
+        changes = request.method != "GET"
     try:
-        return call()
-    except HttpError as exc:
-        raise _map_http_error(exc) from exc
+        return request.execute()
+    except HttpError as e:
+        raise _map_http_error(e, changes=changes) from e
+    except google_auth_exc.RefreshError as e:
+        raise AuthError(f"the Google sign-in has expired or was revoked. {SIGN_IN_AGAIN}") from e
+    except _NEVER_SENT as e:
+        raise ApiError(f"could not reach Google ({type(e).__name__}); nothing was changed. "
+                       f"Check the connection, then try again") from e
+    except (OSError, httplib2.HttpLib2Error, http.client.HTTPException) as e:
+        what = f"the connection to Google was lost ({type(e).__name__})"
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        what = f"Google's answer could not be read ({type(e).__name__})"
+    if changes:
+        raise OutcomeUnknownError(f"{what}. {_MAYBE_DONE}")
+    raise ApiError(f"{what}. Trying again may work")
 
 
 class ApiBackend:
     """`Backend` over real Gmail and Calendar API calls (`google-api-python-client`).
 
-    Every method's real work is one or two discovery-client calls threaded through
-    `_translate`, which is what turns Google's `HttpError` into this project's own hierarchy
+    Every method's real work is one or two discovery-client calls run by
+    `_execute`, which is what turns Google's `HttpError` into this project's own hierarchy
     (see `_map_http_error`). Construct directly from already-built discovery services
     (mainly for tests, which hand it a recording double in place of a real service), or via
     `from_credentials`, which builds both from a single `Credentials` object.
@@ -753,11 +888,10 @@ class ApiBackend:
     `google-api-python-client` (its own `execute` docstring: "If zero (default), we attempt
     the request only once") - with `num_retries=0`, `_retry_request` does not retry at all,
     on any status, including 429/5xx. This project never passes `num_retries`, so an
-    `ApiBackend` call fails on the first bad response every time; the 429/5xx branch of
-    `_map_http_error` says "a retry may succeed" precisely because nothing below this class
-    will attempt one. Adding a retry layer (which call sites are safe to retry - reads and
-    idempotent writes, not `send_message` - and with what backoff) is a deliberate later
-    decision, not an accidental gap; this task does not add one.
+    `ApiBackend` call fails on the first bad response every time. Adding a retry layer (which
+    call sites are safe to retry - reads and idempotent writes, not `send_message` - and with
+    what backoff) is a deliberate later decision, not an accidental gap; this task does not
+    add one.
 
     **Pagination.** `search_messages`'s signature accepts `page_token`, so a caller can drive
     Gmail's own paging loop and a truncated result is distinguishable from a complete one via
@@ -801,11 +935,8 @@ class ApiBackend:
     def _mail(self, method: Callable[..., Any], **kwargs: Any) -> Any:
         """`method` is a bound Gmail discovery resource method (e.g.
         `self._gmail.users().messages().get`), not yet called. Supplies `userId="me"` and
-        forwards everything else through `_translate`."""
-        return _translate(method(userId="me", **kwargs).execute)
-
-    def _cal_execute(self, request: Any) -> Any:
-        return _translate(request.execute)
+        forwards everything else through `_execute`."""
+        return _execute(method(userId="me", **kwargs))
 
     def _send(self, *, raw: str, thread_id: str | None = None) -> dict[str, Any]:
         if upload_strategy(raw) == "resumable":
@@ -861,30 +992,41 @@ class ApiBackend:
     def get_draft(self, *, draft_id: str) -> dict[str, Any]:
         return self._mail(self._gmail.users().drafts().get, id=draft_id)
 
-    def list_history(self, *, start_history_id: str) -> dict[str, Any]:
-        return self._mail(self._gmail.users().history().list, startHistoryId=start_history_id)
+    def list_history(self, *, start_history_id: str,
+                     page_token: str | None = None) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {"startHistoryId": start_history_id,
+                                  "maxResults": HISTORY_PAGE}
+        if page_token:
+            kwargs["pageToken"] = page_token
+        return self._mail(self._gmail.users().history().list, **kwargs)
 
     def get_profile(self) -> dict[str, Any]:
         return self._mail(self._gmail.users().getProfile)
 
     # --- mail: reversible writes ------------------------------------------
 
-    def create_draft(self, *, raw: str) -> dict[str, Any]:
+    def create_draft(self, *, raw: str, thread_id: str | None = None) -> dict[str, Any]:
         if upload_strategy(raw) == "resumable":
             raise ApiError(
                 "this draft's payload is at or above the 5 MB simple-upload threshold "
                 "(_mime.upload_strategy); resumable upload is not implemented by this backend "
                 "and a plain create would risk being rejected or truncated by Google")
-        return self._mail(self._gmail.users().drafts().create, body={"message": {"raw": raw}})
+        return self._mail(self._gmail.users().drafts().create,
+                          body={"message": self._draft_body(raw, thread_id)})
 
-    def update_draft(self, *, draft_id: str, raw: str) -> dict[str, Any]:
+    @staticmethod
+    def _draft_body(raw: str, thread_id: str | None) -> dict[str, Any]:
+        return {"raw": raw, "threadId": thread_id} if thread_id else {"raw": raw}
+
+    def update_draft(self, *, draft_id: str, raw: str,
+                     thread_id: str | None = None) -> dict[str, Any]:
         if upload_strategy(raw) == "resumable":
             raise ApiError(
                 "this draft's payload is at or above the 5 MB simple-upload threshold "
                 "(_mime.upload_strategy); resumable upload is not implemented by this backend "
                 "and a plain update would risk being rejected or truncated by Google")
         return self._mail(self._gmail.users().drafts().update, id=draft_id,
-                          body={"message": {"raw": raw}})
+                          body={"message": self._draft_body(raw, thread_id)})
 
     def delete_draft(self, *, draft_id: str) -> dict[str, Any]:
         return self._mail(self._gmail.users().drafts().delete, id=draft_id)
@@ -966,15 +1108,23 @@ class ApiBackend:
     # --- calendar ------------------------------------------------------------
 
     def list_calendars(self) -> list[dict[str, Any]]:
-        result = self._cal_execute(self._cal.calendarList().list())
-        return result.get("items", [])
+        calendars: list[dict[str, Any]] = []
+        kwargs: dict[str, Any] = {"maxResults": 250}
+        for _ in range(_MAX_CALENDAR_PAGES):
+            page = _execute(self._cal.calendarList().list(**kwargs))
+            calendars += page.get("items", [])
+            if not page.get("nextPageToken"):
+                return calendars
+            kwargs["pageToken"] = page["nextPageToken"]
+        raise ApiError(f"this account has more than {len(calendars)} calendars, too many to list")
 
     def get_calendar(self, *, calendar_id: str) -> dict[str, Any]:
-        return self._cal_execute(self._cal.calendars().get(calendarId=calendar_id))
+        return _execute(self._cal.calendars().get(calendarId=calendar_id))
 
     def list_events(self, *, calendar_id: str = "primary", time_min: str | None = None,
                     time_max: str | None = None, query: str | None = None,
-                    limit: int = 25, page_token: str | None = None) -> dict[str, Any]:
+                    limit: int = 25, page_token: str | None = None,
+                    expand_recurring: bool = False) -> dict[str, Any]:
         # timeMin/timeMax/q are server-side parameters here, not client-side filters - Google's
         # own overlap semantics for timeMin/timeMax (documented, and the same ones FakeBackend
         # reproduces for the offline suite) apply on its servers. Passed through unchanged
@@ -988,20 +1138,23 @@ class ApiBackend:
             kwargs["q"] = query
         if page_token:
             kwargs["pageToken"] = page_token
-        return self._cal_execute(self._cal.events().list(**kwargs))
+        if expand_recurring:
+            # Google allows ordering by start only with the series expanded.
+            kwargs |= {"singleEvents": True, "orderBy": "startTime"}
+        return _execute(self._cal.events().list(**kwargs))
 
     def get_event(self, *, calendar_id: str, event_id: str) -> dict[str, Any]:
-        return self._cal_execute(self._cal.events().get(calendarId=calendar_id, eventId=event_id))
+        return _execute(self._cal.events().get(calendarId=calendar_id, eventId=event_id))
 
     def query_freebusy(self, *, time_min: str, time_max: str,
                        calendar_ids: list[str]) -> dict[str, Any]:
         body = {"timeMin": time_min, "timeMax": time_max,
                 "items": [{"id": cid} for cid in calendar_ids]}
-        return self._cal_execute(self._cal.freebusy().query(body=body))
+        return _execute(self._cal.freebusy().query(body=body), changes=False)
 
     def create_event(self, *, calendar_id: str, body: dict[str, Any],
                      send_updates: str = "all") -> dict[str, Any]:
-        return self._cal_execute(self._cal.events().insert(
+        return _execute(self._cal.events().insert(
             calendarId=calendar_id, body=body, sendUpdates=send_updates))
 
     def update_event(self, *, calendar_id: str, event_id: str, body: dict[str, Any],
@@ -1016,7 +1169,7 @@ class ApiBackend:
                                        body=body, sendUpdates=send_updates)
         if etag:
             req.headers["If-Match"] = etag
-        return self._cal_execute(req)
+        return _execute(req)
 
     def respond_to_event(self, *, calendar_id: str, event_id: str, response: str,
                          comment: str | None = None) -> dict[str, Any]:
@@ -1062,9 +1215,9 @@ class ApiBackend:
         etag = event.get("etag")
         if etag:
             req.headers["If-Match"] = etag
-        return self._cal_execute(req)
+        return _execute(req)
 
     def delete_event(self, *, calendar_id: str, event_id: str,
                      send_updates: str = "all") -> dict[str, Any]:
-        return self._cal_execute(self._cal.events().delete(
+        return _execute(self._cal.events().delete(
             calendarId=calendar_id, eventId=event_id, sendUpdates=send_updates))

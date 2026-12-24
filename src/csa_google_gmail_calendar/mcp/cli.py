@@ -82,13 +82,25 @@ class _LazyApiBackend:
         self._local = threading.local()
 
     def _resolve(self) -> ApiBackend:
+        # Keyed on the token file, not built once: after a new sign-in, or as another account,
+        # a thread that kept its first client would go on using the old one (#63).
+        token = self._token_version()
         inner = getattr(self._local, "inner", None)
-        if inner is None:
+        if inner is None or token != self._local.token:
             creds = auth_mod.load_cached_credentials(
                 self._settings.token_path, self._settings.required_scopes)
             inner = ApiBackend.from_credentials(creds)
             self._local.inner = inner
+            # Read again: loading an expired sign-in refreshes it and rewrites the file.
+            self._local.token = self._token_version()
         return inner
+
+    def _token_version(self) -> tuple[int, int, int] | None:
+        try:
+            found = os.stat(self._settings.token_path)
+        except OSError:
+            return None             # signed out: loading it again says so, with what to do
+        return found.st_mtime_ns, found.st_size, found.st_ino
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):

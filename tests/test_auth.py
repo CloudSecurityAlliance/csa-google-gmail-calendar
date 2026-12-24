@@ -449,7 +449,7 @@ def test_refresh_failure_tells_the_user_to_re_authenticate(tmp_path, monkeypatch
     monkeypatch.setattr(auth, "Request", lambda: None)
     monkeypatch.setattr(auth.InstalledAppFlow, "from_client_config", _no_flow)
 
-    with pytest.raises(AuthError, match="[Rr]e-authenticate") as ei:
+    with pytest.raises(AuthError, match="`authenticate` tool, or run `csa-google-gmail-calendar login") as ei:
         auth.load_cached_credentials(str(token), _required())
     assert revoked_message not in str(ei.value)      # cause not interpolated into the message
     assert ei.value.__cause__ is not None            # but preserved via `from e`

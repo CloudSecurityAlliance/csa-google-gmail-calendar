@@ -71,6 +71,7 @@ class ParsedMessage:
     body_source: str  # "text/plain" | "text/html" | "none"
     attachments: list[AttachmentRef]
     label_ids: list[str]
+    bcc: str = ""       # only ever present on mail this account wrote
     transformations: list[str] = field(default_factory=list)
 
 
@@ -281,6 +282,12 @@ class Mail:
             message = self._backend.get_message(message_id=message_id)
         except KeyError as exc:
             raise NotFoundError(message_id) from exc
+        return self.parse(message)
+
+    @classmethod
+    def parse(cls, message: dict[str, Any]) -> ParsedMessage:
+        """A Gmail message resource (`format=full`) that is already in hand: a draft's, say."""
+        message_id = message.get("id", "")
         payload = message.get("payload") or {}
         headers = payload.get("headers")
 
@@ -309,7 +316,7 @@ class Mail:
                     body_candidates[mime_type] = text
 
         raw_body, body_source = _pick_body(body_candidates)
-        body_markdown, render_notes = self._render_body(raw_body, body_source)
+        body_markdown, render_notes = cls._render_body(raw_body, body_source)
         # Structural notes (truncation) first, then per-part decode notes, then body-render
         # notes - roughly the order a reader would want them: "here is what I could not even
         # look at", then "here is what went wrong decoding what I did look at", then "here is
@@ -325,12 +332,13 @@ class Mail:
         transformations.extend(render_notes)
 
         return ParsedMessage(
-            id=message.get("id", message_id),
+            id=message_id,
             thread_id=message.get("threadId", ""),
             subject=_header(headers, "Subject"),
             sender=_header(headers, "From"),
             to=_header(headers, "To"),
             cc=_header(headers, "Cc"),
+            bcc=_header(headers, "Bcc"),
             date=_header(headers, "Date"),
             body_markdown=body_markdown,
             body_source=body_source,

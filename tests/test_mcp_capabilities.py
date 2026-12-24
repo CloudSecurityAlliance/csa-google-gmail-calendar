@@ -10,7 +10,7 @@ import pytest
 
 from csa_google_gmail_calendar import policy
 from csa_google_gmail_calendar.mcp import create_server
-from csa_google_gmail_calendar.mcp._capabilities import TOOL_CAPABILITIES
+from csa_google_gmail_calendar.mcp._capabilities import ALSO_NEEDS, TOOL_CAPABILITIES
 
 # Tool name -> the Backend method it calls, for tools whose declared capability
 # (`TOOL_CAPABILITIES`) must match that method's gate (`policy._GATES`). Populated as
@@ -43,6 +43,7 @@ _TOOL_TO_GATED_METHOD: dict[str, str] = {
     # for three of these (archive_email -> archive_message, trash_email -> trash_message,
     # untrash_email -> untrash_message; ADR-001's naming lives on the TOOL side only) ---
     "create_draft": "create_draft",
+    "draft_reply": "create_draft",
     "update_draft": "update_draft",
     "delete_draft": "delete_draft",
     "modify_message_labels": "modify_message_labels",
@@ -74,6 +75,8 @@ _TOOL_TO_GATED_METHOD: dict[str, str] = {
     # --- Calendar writes (task 12) ---
     "create_event": "create_event",
     "reschedule_event": "update_event",  # tool name differs from the Backend method it calls
+    "set_event_reminders": "update_event",
+    "set_event_availability": "update_event",
     "respond_to_event": "respond_to_event",
     "delete_event": "delete_event",
 }
@@ -141,8 +144,21 @@ def test_a_single_enabled_capability_registers_exactly_its_own_tools(capability)
     server = create_server(backend=None, policy=policy.Policy(frozenset({capability})))
     names = _tool_names(server)
     expected = {name for name, cap in TOOL_CAPABILITIES.items()
-               if cap is None or cap == capability}
+               if cap is None or (cap == capability and name not in ALSO_NEEDS)}
     assert names == expected, (capability, sorted(names - expected), sorted(expected - names))
+
+
+@pytest.mark.parametrize("name,also", sorted(ALSO_NEEDS.items()))
+def test_a_tool_that_reads_first_is_offered_only_when_it_can_read(name, also):
+    """Listed and always refusing is worse than absent (#63)."""
+    own = TOOL_CAPABILITIES[name]
+    assert own is not None
+    without = create_server(backend=None, policy=policy.Policy(frozenset({own})))
+    both = create_server(backend=None, policy=policy.Policy(frozenset({own, also})))
+    assert name not in _tool_names(without)
+    assert name in _tool_names(both)
+    hidden = without._tool_manager.get_tool("describe_configuration").fn()
+    assert name in hidden["hidden_by_capability"]
 
 
 def test_no_tool_is_named_delete_email():
@@ -166,12 +182,12 @@ def test_no_tool_is_named_delete_email():
 # silent extra exemption nobody notices growing.
 _EXPECTED_OPEN_WORLD_HINT: dict[str, bool] = {
     "auth_status": False,
-    # Task 13's configuration surface: none of the three makes a network call or returns
+    # Task 13's configuration surface: neither of these makes a network call or returns
     # Google-authored content - same reasoning as `auth_status` above, restated in `_base.py`'s
     # `LOCAL_READ` and in each tool's own module docstring.
+    # (`report_a_problem` asks PyPI for the latest version, so it is not one of these.)
     "describe_configuration": False,
     "demonstration_plan": False,
-    "report_a_problem": False,
 }
 
 

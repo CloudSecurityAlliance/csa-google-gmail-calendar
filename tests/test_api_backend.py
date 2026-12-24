@@ -22,6 +22,11 @@ class _Req:
         self._result = result
         self._error = error
 
+    @property
+    def method(self):
+        """The HTTP method, as on a real `HttpRequest`: it decides how a failure is described."""
+        return "GET" if self._name.rsplit(".", 1)[-1] in ("list", "get", "getProfile") else "POST"
+
     def execute(self):
         self._rec.append((self._name, self._kwargs, dict(self.headers)))
         if self._error:
@@ -204,15 +209,15 @@ def test_a_412_becomes_conflicterror_naming_the_etag_mismatch():
             calendar_id="primary", event_id="e1", body={"summary": "x"}, etag='"abc"')
 
 
-def test_a_429_becomes_apierror_mentioning_retry():
+def test_a_429_says_nothing_was_done_and_to_wait():
     err = _http_error(429, "Rate Limit Exceeded")
-    with pytest.raises(ApiError, match="retry"):
+    with pytest.raises(ApiError, match="nothing was done. Wait, then try again"):
         ApiBackend(_boom(err), _Chain([])).search_messages(query="x")
 
 
-def test_a_500_becomes_apierror_mentioning_retry():
+def test_a_500_on_a_read_says_trying_again_may_work():
     err = _http_error(500, "Internal Error")
-    with pytest.raises(ApiError, match="retry"):
+    with pytest.raises(ApiError, match="trying again may work"):
         ApiBackend(_Chain([]), _boom(err)).get_event(calendar_id="primary", event_id="e1")
 
 
@@ -220,7 +225,7 @@ def test_an_unmapped_4xx_becomes_apierror_without_a_retry_note():
     err = _http_error(400, "Bad Request")
     with pytest.raises(ApiError) as excinfo:
         ApiBackend(_boom(err), _Chain([])).get_message(message_id="m1")
-    assert "retry" not in str(excinfo.value)
+    assert "try" not in str(excinfo.value)
 
 
 def test_error_message_does_not_leak_the_raw_body():
@@ -372,8 +377,8 @@ def test_list_threads_passes_through_page_token():
 
 # --- list_calendars: the zero-kwarg, one-dot leaf call - Fix round 2 (CINO 2026-09-25) ---
 
-def test_list_calendars_returns_the_items_from_a_zero_kwarg_call():
-    """calendarList().list() takes no kwargs of its own - the exact shape the old `_Chain`
+def test_list_calendars_returns_the_items_from_a_one_dot_call():
+    """calendarList().list() at a one-dot path - the exact shape the old `_Chain`
     heuristic (kwargs-or-two-dots) got wrong, silently handing back a `_Chain` instead of a
     request. This is the regression test for that: the call must reach `.execute()` and
     `list_calendars` must return the unwrapped `items` list."""
@@ -384,7 +389,7 @@ def test_list_calendars_returns_the_items_from_a_zero_kwarg_call():
     assert result == seeded["items"]
     name, kwargs, _ = rec[0]
     assert name == "calendarList.list"
-    assert kwargs == {}
+    assert kwargs == {"maxResults": 250}
 
 
 # --- outbound return shape parity: Fix round 2 (CINO 2026-09-25) -------------------------

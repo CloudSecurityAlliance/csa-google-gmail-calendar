@@ -35,12 +35,11 @@ fields to sanitise is the shape other CSA MCP servers keep finding broken (csa-g
 #308, #332). So this runs once, in `_tools._base._errors`, which every tool passes through - a
 tool added tomorrow is covered without anybody remembering this file exists.
 
-## Why `\\t`, `\\n` and `\\r` are kept
+## Why `\\t`, `\\n` and `\\r\\n` are kept
 
-`\\t` and `\\n` are ordinary content: a message body has newlines and would be wrong without
-them. `\\r` is kept too - the residual is a bare `\\r` overwriting the line it is on, which
-cannot erase a line, move the cursor, or reach the line above (all of those need ESC), and the
-value sits inside a quoted JSON string on its own line, so the overwrite is confined to it.
+They are ordinary content: a message body has newlines and would be wrong without them. A
+`\\r` on its own is not: it goes back to the start of the line, so what follows is shown over
+what came before. That one is made visible.
 
 ## Trojan-Source (bidi override / BOM), and why it belongs at this same seam (fix round, final
 whole-branch review, CINO 2026-09-26)
@@ -61,6 +60,7 @@ see the paragraph above) to the same two Trojan-Source classes `_markdown` strip
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 # C0 controls and DEL, mapped to the Unicode Control Pictures block: 0x00-0x1F -> U+2400-U+241F,
@@ -86,18 +86,30 @@ _CONTROLS[0x7F] = "\N{SYMBOL FOR DELETE}"
 # nothing and keeps the door open.
 _TROJAN_SOURCE = {0x202D: "�", 0x202E: "�", 0xFEFF: "�"}
 
-# The combined defusal table `neutralise`/`suspicious_count` actually apply.
-_DEFUSE = {**_CONTROLS, **_TROJAN_SOURCE}
+# The second set of controls. U+009B alone starts a terminal command on some terminals.
+_C1 = dict.fromkeys(range(0x80, 0xA0), "\N{REPLACEMENT CHARACTER}")
+
+# The combined defusal table `neutralise` applies.
+_DEFUSE = {**_CONTROLS, **_TROJAN_SOURCE, **_C1}
+
+# Tag characters are an invisible copy of ASCII: a whole instruction can be hidden in them. The
+# one ordinary use is three flags (England, Scotland, Wales): a black flag, tags, an end mark.
+_FLAGS = "|".join("\U0001F3F4" + "".join(chr(0xE0000 + ord(c)) for c in place) + "\U000E007F"
+                  for place in ("gbeng", "gbsct", "gbwls"))
+_TAGS = re.compile(f"({_FLAGS})|[\U000E0000-\U000E007F]")
+_BARE_RETURN = re.compile(r"\r(?!\n)")
 
 
 def neutralise(text: str) -> str:
-    """Return `text` with terminal control characters and Trojan-Source bidi-override/BOM
-    codepoints made visible and inert."""
-    return text.translate(_DEFUSE)
+    """Return `text` with terminal control characters, Trojan-Source bidi-override/BOM
+    codepoints and invisible tag characters made visible and inert. One character becomes one
+    character, which is what `suspicious_count` relies on."""
+    text = _BARE_RETURN.sub("\N{SYMBOL FOR CARRIAGE RETURN}", text.translate(_DEFUSE))
+    return _TAGS.sub(lambda m: m[1] or "\N{REPLACEMENT CHARACTER}", text)
 
 
 def _suspicious_in_str(text: str) -> int:
-    return sum(1 for ch in text if ord(ch) in _DEFUSE)
+    return sum(1 for old, new in zip(text, neutralise(text), strict=True) if old != new)
 
 
 def suspicious_count(value: Any) -> int:

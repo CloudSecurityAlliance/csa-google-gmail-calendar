@@ -79,8 +79,8 @@ CORE_TOOLS: frozenset[str] = frozenset({
     # Reading (6)
     "search_messages", "get_message", "get_thread", "list_threads", "get_attachment",
     "list_labels",
-    # Composing (6)
-    "create_draft", "update_draft", "get_draft", "list_drafts", "delete_draft", "send_draft",
+    # Composing (6, plus drafting a reply, added 2026-12: #48)
+    "create_draft", "draft_reply", "update_draft", "get_draft", "list_drafts", "delete_draft", "send_draft",
     # Sending (4)
     "send_message", "reply", "reply_all", "forward",
     # Organising (7)
@@ -94,7 +94,7 @@ CORE_TOOLS: frozenset[str] = frozenset({
 })
 # An import-time sanity check against a typo silently shrinking/growing the set, not a
 # security control - equivalent precedent already in this codebase (mail.py's own).
-assert len(CORE_TOOLS) == 31, "spec §5 names exactly 31 tools in the core minimum set"  # nosec B101
+assert len(CORE_TOOLS) == 32, "spec §5 names 31 tools in the core set; draft_reply is the 32nd"  # nosec B101
 
 # The names captured live from Google's own servers on 2026-09-01 (see the module docstring's
 # "google" section for why membership here is a literal spelling match, not a semantic one).

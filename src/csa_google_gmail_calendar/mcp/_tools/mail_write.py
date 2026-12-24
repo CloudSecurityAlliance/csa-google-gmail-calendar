@@ -20,10 +20,25 @@ from ... import policy as policy_mod
 from ..._attachments import AttachmentPolicy
 from ...backend import Backend
 from ._base import DESTRUCTIVE, WRITE, tool
+from ._schemas import Threading, header
+from .mail_send import compose_reply
 
 
 def register_mail_write_tools(app: MCPServer, backend: Backend, policy_obj: policy_mod.Policy,
                               attach_policy: AttachmentPolicy | None = None) -> None:
+    def _conversation(draft_id: str) -> tuple[str | None, Threading]:
+        """The conversation a draft belongs to, which replacing its content would lose (#48).
+        Only a reply has one; and it takes a read, so without `mail.read` it can't be kept."""
+        if not policy_obj.allows("get_draft"):
+            return None, {}
+        message = backend.get_draft(draft_id=draft_id).get("message") or {}
+        headers = (message.get("payload") or {}).get("headers")
+        parent = " ".join(header(headers, "In-Reply-To").split())
+        if not parent:
+            return None, {}
+        chain = " ".join(header(headers, "References").split())
+        return message.get("threadId"), {"in_reply_to": parent, "references": chain or parent}
+
     # --- draft CRUD ---------------------------------------------------------------------
 
     if policy_obj.allows("create_draft"):
@@ -43,10 +58,28 @@ def register_mail_write_tools(app: MCPServer, backend: Backend, policy_obj: poli
             refused before being read into memory if they would push the assembled message over
             Gmail's 25 MB limit.
 
-            To send immediately instead of drafting first, use `send_message`."""
+            This starts a new conversation; to answer a message, use `draft_reply`. To send
+            immediately instead of drafting first, use `send_message`."""
             raw = _mime.build(to, subject, body, cc=cc, bcc=bcc, attachments=attachments,
                               attach_policy=attach_policy, html_body=html_body)
             return backend.create_draft(raw=raw)
+
+        @tool(app, annotations=WRITE)
+        def draft_reply(message_id: str, body: str, reply_to_everyone: bool = False,
+                        attachments: list[str] | None = None,
+                        html_body: str | None = None) -> dict[str, object]:
+            """Write a reply to a message as an unsent draft, inside its conversation, for the
+            person to check. This is the safe way to answer mail: nothing is sent until
+            `send_draft`, or until they press Send in Gmail.
+
+            Goes to the original sender only, exactly as `reply` would, or with
+            `reply_to_everyone=true` to everyone on the original except this account, exactly
+            as `reply_all` would. The subject and the conversation are set for you. Check the
+            recipients with `get_draft`, and say who they are when you show the draft."""
+            r = compose_reply(backend, message_id, everyone=reply_to_everyone)
+            raw = _mime.build(r.to, r.subject, body, cc=r.cc, attachments=attachments,
+                              attach_policy=attach_policy, html_body=html_body, **r.threading)
+            return backend.create_draft(raw=raw, thread_id=r.thread_id)
 
     if policy_obj.allows("update_draft"):
         @tool(app, annotations=WRITE)
@@ -57,10 +90,12 @@ def register_mail_write_tools(app: MCPServer, backend: Backend, policy_obj: poli
             """Replace an existing draft's content wholesale - every argument is the NEW
             complete message, not a delta on top of what was there (Gmail's own `drafts.update`
             works the same way: it replaces, it does not merge). Get the current content first
-            with `get_draft` if you need to keep parts of it."""
+            with `get_draft(full_body=true)` if you need to keep parts of it, attachments
+            included. A draft that answers a message stays in its conversation."""
+            thread_id, threading = _conversation(draft_id)
             raw = _mime.build(to, subject, body, cc=cc, bcc=bcc, attachments=attachments,
-                              attach_policy=attach_policy, html_body=html_body)
-            return backend.update_draft(draft_id=draft_id, raw=raw)
+                              attach_policy=attach_policy, html_body=html_body, **threading)
+            return backend.update_draft(draft_id=draft_id, raw=raw, thread_id=thread_id)
 
     if policy_obj.allows("delete_draft"):
         @tool(app, annotations=DESTRUCTIVE)

@@ -36,3 +36,9 @@ class UnsupportedOperation(CsaGoogleError):
 
 class ConflictError(CsaGoogleError):
     """Raised when a write would conflict with concurrent state, e.g. a stale etag or sequence."""
+
+
+class OutcomeUnknownError(CsaGoogleError):
+    """Raised when a change was sent and Google's answer was lost, unreadable or a server
+    error: it may have been made. Never described as a failure, and never as safe to repeat -
+    a repeated send is a second email."""

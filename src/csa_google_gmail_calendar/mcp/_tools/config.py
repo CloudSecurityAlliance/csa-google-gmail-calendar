@@ -70,7 +70,7 @@ from mcp.server import MCPServer
 from ... import auth
 from ..._attachments import AttachmentPolicy, DownloadPolicy
 from ...policy import ALL_CAPABILITIES
-from .._capabilities import TOOL_CAPABILITIES
+from .._capabilities import TOOL_CAPABILITIES, enabled_tools
 from .._config import Settings
 from .._flavours import GOOGLE_TOOLS, hidden_by_flavour
 from ._base import LOCAL_READ, tool
@@ -124,8 +124,7 @@ def register_config_tools(app: MCPServer, settings: Settings, flavour: str,
         carry it (see the module docstring's "What this deliberately never says")."""
         policy = settings.policy
         registered = frozenset(t.name for t in app._tool_manager.list_tools())
-        cap_allowed = frozenset(name for name, cap in TOOL_CAPABILITIES.items()
-                                if cap is None or cap in policy.enabled)
+        cap_allowed = enabled_tools(policy.enabled)
         required = settings.required_scopes
         granted = _granted_scopes(settings.token_path)
         scopes_sufficient = (None if granted is None

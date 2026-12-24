@@ -8,8 +8,39 @@ All notable changes to this project are documented here. Format loosely follows
 - **A weekly check of Google's published API documents** (#58): `scripts/api_review.py` and
   `.github/workflows/api-review.yml` compare `specs/` with the live documents and release notes, and keep one
   issue open while there is something to review.
+- **`draft_reply`: answer a message as an unsent draft** (#48), inside its conversation and with the same
+  recipients as `reply` or `reply_all`. Editing a reply draft now keeps it in the conversation.
+- **`set_event_reminders` and `set_event_availability`** (#35), and `reminders` and `show_as` on `create_event`.
+  Nobody is notified, and only that part of the event changes.
+- **`search_messages(include_headers=true)`** (#56): date, sender, to, cc and subject for each message, with no
+  body text.
+- **`get_draft` returns bcc, the attachment list and, with `full_body=true`, the whole text.**
+
+### Fixed
+- **Drafts showed as blank** (#49). Google returns a draft already parsed, and the server looked for the raw
+  form. `list_drafts` now fetches each draft's headers, which Google leaves out of the list.
+- **`list_events` gave a repeating event the date its series began** (#55). With both `time_min` and
+  `time_max` it now returns each repeat inside the window, in order. `expand_recurring` overrides this.
+- **`list_history` could skip changes** (#63). It returned the first page with Google's newest `history_id`, so
+  a caller who saved that id never saw the rest. It now says when there is more, takes `page_token`, and keeps
+  `history_id` at the start until the last page.
+- **`list_calendars` returned only the first 100 calendars.** It now reads every page (#63).
+- **A failed send said "a retry may succeed"** (#63), which could email people twice. After a server error or a
+  lost connection the server now says the change may have been made, and to look first.
+- **Lost connections and expired sign-ins had no explanation**, only "Error executing tool" (#63). Rate limits
+  that Google reports as "403" no longer read as a permission problem.
+- **Signing in again, or as another account, takes effect at once** instead of after a restart (#63).
+- **Sign-in messages name something you can do** (#54): the `authenticate` tool, or the `login` command.
+- **Replies carry the whole chain of `References`**, so other mail programs keep the conversation together.
+- **More hidden characters are made visible** (#63): invisible tag characters, a second set of control codes,
+  and a bare carriage return.
+- **`report_a_problem` no longer fails when PyPI's answer is cut off** (#63).
 
 ### Changed
+- **Tools that must read first are offered only when reading is allowed.** `reply`, `reply_all`, `forward` and
+  `reschedule_event` used to be listed without that permission and always refused.
+- **`list_drafts` returns Google's short snippet** instead of the start of the body.
+- **`send_updates` accepts only Google's three values**: `all`, `externalOnly` and `none`.
 - **The API snapshots are current as of 2026-12-22** (#58). No method was added or removed. Google added 13
   narrower permissions; this server knows about them and does not ask for them yet, so nobody has to consent
   again.

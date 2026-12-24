@@ -30,8 +30,6 @@ how to opt out (`full_body=True`).
 from __future__ import annotations
 
 import base64
-import email
-import email.policy
 
 # `pragma: no cover` on the `if`, which excludes BOTH arms - and that is the point. A one-arm
 # pragma is only ever right on half the matrix: the `else` was excluded for >=3.12, so 3.10 and
@@ -42,10 +40,13 @@ import email.policy
 # a test".
 from typing import (
     Any,
+    NotRequired,
     TypedDict,  # pragma: no cover
 )
 
-from ...mail import AttachmentRef, ParsedMessage
+from ...backend import Backend
+from ...exceptions import NotFoundError
+from ...mail import AttachmentRef, Mail, ParsedMessage
 
 #: Chosen generously (roughly 800-1000 English words of Markdown) so an ordinary message needs
 #: no `full_body=True` follow-up call at all - this bounds the OUTLIER (a multi-megabyte body
@@ -85,6 +86,31 @@ def ensure_fwd_prefix(subject: str) -> str:
     return f"Fwd: {subject}"
 
 
+class Threading(TypedDict, total=False):
+    """The two headers that tie a message to the one it answers, as `_mime.build` takes them."""
+    in_reply_to: str | None
+    references: str | None
+
+
+def threading_headers(headers: list[dict[str, Any]] | None) -> Threading:
+    """`In-Reply-To` and `References` for a reply to the message these headers are from.
+
+    `References` carries the whole chain, not only the message answered (RFC 5322 3.6.4):
+    without it, a mail program that is missing one message splits the conversation. Runs of
+    whitespace become one space, because a long chain can arrive folded over several lines.
+    """
+    parent = " ".join(header(headers, "Message-ID").split())
+    chain = " ".join(header(headers, "References").split())
+    return {"in_reply_to": parent or None, "references": f"{chain} {parent}".strip() or None}
+
+
+def clip(body: str, *, full_body: bool) -> tuple[str, bool]:
+    """The body, or the start of it, and whether anything was left out."""
+    if full_body or len(body) <= BODY_PREVIEW_CHARS:
+        return body, False
+    return body[:BODY_PREVIEW_CHARS], True
+
+
 class AttachmentRefOut(TypedDict):
     attachment_id: str
     filename: str
@@ -114,11 +140,7 @@ class MessageOut(TypedDict):
 
 
 def message_out(parsed: ParsedMessage, *, full_body: bool) -> MessageOut:
-    body = parsed.body_markdown
-    truncated = False
-    if not full_body and len(body) > BODY_PREVIEW_CHARS:
-        body = body[:BODY_PREVIEW_CHARS]
-        truncated = True
+    body, truncated = clip(parsed.body_markdown, full_body=full_body)
     return {
         "id": parsed.id, "thread_id": parsed.thread_id, "subject": parsed.subject,
         "sender": parsed.sender, "to": parsed.to, "cc": parsed.cc, "date": parsed.date,
@@ -133,6 +155,12 @@ def message_out(parsed: ParsedMessage, *, full_body: bool) -> MessageOut:
 class MessageSummaryOut(TypedDict):
     id: str
     thread_id: str
+    # Only with `include_headers`. Null when the message went away between the two reads.
+    date: NotRequired[str | None]
+    sender: NotRequired[str | None]
+    to: NotRequired[str | None]
+    cc: NotRequired[str | None]
+    subject: NotRequired[str | None]
 
 
 class SearchMessagesOut(TypedDict):
@@ -154,6 +182,21 @@ def search_messages_out(raw: dict[str, Any]) -> SearchMessagesOut:
         # brief on pagination surfaced to the model).
         "truncated": token is not None,
     }
+
+
+def add_headers(out: SearchMessagesOut, backend: Backend) -> SearchMessagesOut:
+    """Fill in each row's headers, one small read per message. No body or snippet is copied."""
+    for row in out["messages"]:
+        try:
+            message = backend.get_message(message_id=row["id"], fmt="metadata")
+        except NotFoundError:
+            row.update({"date": None, "sender": None, "to": None, "cc": None, "subject": None})
+            continue
+        headers = (message.get("payload") or {}).get("headers")
+        row.update({"date": header(headers, "Date"), "sender": header(headers, "From"),
+                    "to": header(headers, "To"), "cc": header(headers, "Cc"),
+                    "subject": header(headers, "Subject")})
+    return out
 
 
 class ThreadSummaryOut(TypedDict):
@@ -222,51 +265,77 @@ def decode_attachment_bytes(data: str) -> bytes:
     return _decode_b64(data)
 
 
-class DraftPreviewOut(TypedDict):
+class DraftOut(TypedDict):
     id: str
+    message_id: str
+    thread_id: str
     subject: str
     to: str
     cc: str
+    bcc: str
     body_preview: str
     body_truncated: bool
+    attachments: list[AttachmentRefOut]
+    transformations: list[str]
     preview_available: bool
 
 
-def draft_preview_out(draft: dict[str, Any]) -> DraftPreviewOut:
-    """A draft's `message.raw` is caller-composed RFC822 text (base64url), not a Gmail message
-    RESOURCE - `mail.py`'s `Mail`/`ParsedMessage` parse the latter (a JSON `payload` tree with
-    `attachmentId`s), which a draft simply does not have. Parsing a raw MIME blob is a
-    different, much smaller job - the standard-library `email` package does it directly, so
-    this is not a second copy of `mail.py`'s MIME-walking logic, just a use of `email` the way
-    `_mime.py` already does on the write side.
+def draft_out(draft: dict[str, Any], *, full_body: bool) -> DraftOut:
+    """A draft in full. Google returns a draft as an ordinary message with a parsed `payload`;
+    there is no `raw` in it unless asked for, which is why reading `raw` here showed every
+    real draft as blank (#49)."""
+    message = draft.get("message") or {}
+    parsed = Mail.parse(message)
+    body, truncated = clip(parsed.body_markdown, full_body=full_body)
+    return {
+        "id": draft.get("id", ""), "message_id": parsed.id, "thread_id": parsed.thread_id,
+        "subject": parsed.subject, "to": parsed.to, "cc": parsed.cc, "bcc": parsed.bcc,
+        "body_preview": body, "body_truncated": truncated,
+        "attachments": [attachment_ref_out(a) for a in parsed.attachments],
+        "transformations": list(parsed.transformations),
+        "preview_available": "payload" in message,
+    }
 
-    Best-effort: a draft with no `raw` yet (freshly created empty), or one `email` cannot
-    parse, still returns its id with `preview_available=False` rather than raising - a preview
-    is a convenience, not something a caller depends on to identify which draft is which.
-    """
-    raw_b64 = ((draft.get("message") or {}).get("raw") or "")
-    subject = to = cc = body_preview = ""
-    truncated = False
-    available = False
-    if raw_b64:
+
+class DraftSummaryOut(TypedDict):
+    id: str
+    message_id: str
+    thread_id: str
+    subject: str
+    to: str
+    cc: str
+    snippet: str
+    preview_available: bool
+
+
+class ListDraftsOut(TypedDict):
+    drafts: list[DraftSummaryOut]
+    result_size_estimate: int
+    next_page_token: str | None
+    truncated: bool
+
+
+def list_drafts_out(raw: dict[str, Any], backend: Backend) -> ListDraftsOut:
+    """Google lists drafts as bare ids, so each one takes a small read of its headers."""
+    token = raw.get("nextPageToken")
+    rows: list[DraftSummaryOut] = []
+    for draft in raw.get("drafts", []):
+        reference = draft.get("message") or {}
+        message_id = reference.get("id", "")
         try:
-            msg = email.message_from_bytes(_decode_b64(raw_b64), policy=email.policy.default)
-            subject = msg.get("Subject", "") or ""
-            to = msg.get("To", "") or ""
-            cc = msg.get("Cc", "") or ""
-            body_part = msg.get_body(preferencelist=("plain", "html"))
-            if body_part is not None:
-                content = body_part.get_content()
-                body_preview = content if isinstance(content, str) else str(content)
-            available = True
-        except Exception:  # noqa: BLE001 - a malformed draft still returns its id; see docstring
-            available = False
-    if len(body_preview) > BODY_PREVIEW_CHARS:
-        body_preview = body_preview[:BODY_PREVIEW_CHARS]
-        truncated = True
-    return {"id": draft.get("id", ""), "subject": subject, "to": to, "cc": cc,
-           "body_preview": body_preview, "body_truncated": truncated,
-           "preview_available": available}
+            message = backend.get_message(message_id=message_id, fmt="metadata")
+        except NotFoundError:           # sent or deleted since the list was made
+            message = {}
+        headers = (message.get("payload") or {}).get("headers")
+        rows.append({
+            "id": draft.get("id", ""), "message_id": message_id,
+            "thread_id": reference.get("threadId", ""),
+            "subject": header(headers, "Subject"), "to": header(headers, "To"),
+            "cc": header(headers, "Cc"), "snippet": message.get("snippet", ""),
+            "preview_available": bool(message),
+        })
+    return {"drafts": rows, "result_size_estimate": raw.get("resultSizeEstimate", 0),
+            "next_page_token": token, "truncated": token is not None}
 
 
 class GetAttachmentOut(TypedDict):
@@ -309,6 +378,8 @@ def whoami_out(raw: dict[str, Any]) -> WhoamiOut:
 class HistoryOut(TypedDict):
     history: list[dict[str, Any]]
     history_id: str
+    next_page_token: str | None
+    truncated: bool
 
 
 def history_out(raw: dict[str, Any], *, start_history_id: str) -> HistoryOut:
@@ -319,8 +390,14 @@ def history_out(raw: dict[str, Any], *, start_history_id: str) -> HistoryOut:
     passthrough does not already give a caller who reads Gmail's own `history.list`
     documentation. Only the two keys this project renames (`historyId` -> `history_id`) and a
     `start_history_id` used only as this function's own fallback (never as a business value the
-    caller should read as their answer) are new."""
+    caller should read as their answer) are new.
+
+    While there are more pages, `history_id` stays at the starting point. Google sends the
+    newest id with every page; passing that on made a caller who saved it skip the rest (#63)."""
+    token = raw.get("nextPageToken")
     return {
         "history": raw.get("history", []),
-        "history_id": raw.get("historyId", start_history_id),
+        "history_id": start_history_id if token else raw.get("historyId", start_history_id),
+        "next_page_token": token,
+        "truncated": token is not None,
     }
