@@ -30,6 +30,7 @@ how to opt out (`full_body=True`).
 from __future__ import annotations
 
 import base64
+from dataclasses import asdict
 
 # `pragma: no cover` on the `if`, which excludes BOTH arms - and that is the point. A one-arm
 # pragma is only ever right on half the matrix: the `else` was excluded for >=3.12, so 3.10 and
@@ -42,6 +43,7 @@ from typing import (
     Any,
     NotRequired,
     TypedDict,  # pragma: no cover
+    cast,
 )
 
 from ...backend import Backend
@@ -123,6 +125,30 @@ def attachment_ref_out(a: AttachmentRef) -> AttachmentRefOut:
             "mime_type": a.mime_type, "size_bytes": a.size_bytes}
 
 
+class CheckOut(TypedDict):
+    result: str
+    domain: str
+    matches_from: bool
+    detail: str
+
+
+class SenderChecksOut(TypedDict):
+    verdict: str
+    reason: str
+    spf: CheckOut | None
+    dkim: list[CheckOut]
+    dmarc: CheckOut | None
+    arc: str | None
+    source: str | None
+    claimed_signers: list[str]
+    warnings: list[str]
+
+
+class HeaderOut(TypedDict):
+    name: str
+    value: str
+
+
 class MessageOut(TypedDict):
     id: str
     thread_id: str
@@ -138,11 +164,15 @@ class MessageOut(TypedDict):
     attachments: list[AttachmentRefOut]
     label_ids: list[str]
     transformations: list[str]
+    return_path: str
+    sender_checks: SenderChecksOut
+    headers: NotRequired[list[HeaderOut]]
 
 
-def message_out(parsed: ParsedMessage, *, full_body: bool) -> MessageOut:
+def message_out(parsed: ParsedMessage, *, full_body: bool,
+                include_headers: bool = False) -> MessageOut:
     body, truncated = clip(parsed.body_markdown, full_body=full_body)
-    return {
+    out: MessageOut = {
         "id": parsed.id, "thread_id": parsed.thread_id, "subject": parsed.subject,
         "sender": parsed.sender, "to": parsed.to, "cc": parsed.cc,
         "reply_to": parsed.reply_to, "date": parsed.date,
@@ -151,7 +181,15 @@ def message_out(parsed: ParsedMessage, *, full_body: bool) -> MessageOut:
         "attachments": [attachment_ref_out(a) for a in parsed.attachments],
         "label_ids": list(parsed.label_ids),
         "transformations": list(parsed.transformations),
+        "return_path": parsed.return_path,
+        # A plain dict, not the dataclass: `_untrusted.scrub` reads dicts, and these values come
+        # from whoever sent the message.
+        "sender_checks": cast(SenderChecksOut, asdict(parsed.sender_checks)),
     }
+    if include_headers:
+        out["headers"] = [{"name": h.get("name", ""), "value": h.get("value", "")}
+                          for h in parsed.headers]
+    return out
 
 
 class MessageSummaryOut(TypedDict):

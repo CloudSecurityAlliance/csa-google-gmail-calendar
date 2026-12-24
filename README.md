@@ -308,7 +308,7 @@ capability gating (the auth-lifecycle and configuration-surface tools).
 | `mark_unread` | mail.write | yes |  | Add the `UNREAD` label back to one message. Reverse with `mark_read`. |
 | `modify_message_labels` | mail.write | yes |  | Add and/or remove label IDs on one message - Gmail's one general-purpose |
 | `modify_thread_labels` | mail.write | yes |  | Same as `modify_message_labels`, applied to every message in a thread at once. |
-| `reply` | mail.send | yes |  | Reply to the ORIGINAL SENDER ONLY, at their `Reply-To` address when the |
+| `reply` | mail.send | yes |  | Reply to the ORIGINAL SENDER ONLY, at their `Reply-To` address or |
 | `reply_all` | mail.send | yes |  | Reply to the original sender AND every other original recipient - the set is |
 | `report_a_problem` | - | yes | yes | Assemble a bug report for this server: version, OS, Python, and the active |
 | `reschedule_event` | calendar.write |  |  | Move an event to a new start/end time. This is ALL this tool does - it cannot |

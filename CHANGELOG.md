@@ -10,6 +10,9 @@ All notable changes to this project are documented here. Format loosely follows
   issue open while there is something to review.
 - **`draft_reply`: answer a message as an unsent draft** (#48), inside its conversation and with the same
   recipients as `reply` or `reply_all`. Editing a reply draft now keeps it in the conversation.
+- **`get_message` says whether the sender is who they claim** (#57): the SPF, DKIM and DMARC results Google
+  recorded, a verdict with the reason, and warnings such as replies going to an unrelated domain. A result the
+  sender could have written is never used. `include_headers=true` returns every header.
 - **`set_event_reminders` and `set_event_availability`** (#35), and `reminders` and `show_as` on `create_event`.
   Nobody is notified, and only that part of the event changes.
 - **`search_messages(include_headers=true)`** (#56): date, sender, to, cc and subject for each message, with no
