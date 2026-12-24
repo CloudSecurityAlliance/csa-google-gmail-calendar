@@ -119,6 +119,14 @@ def test_a_pass_planted_directly_after_googles_result_adds_nothing():
     assert got.verdict == "none" and got.dmarc is None and got.dkim == []
 
 
+def test_of_two_answers_in_one_header_the_worse_one_stands():
+    got = check_sender(_mail(results=(
+        "mx.google.com; spf=fail smtp.mailfrom=a@shop.example; "
+        "spf=pass smtp.mailfrom=a@shop.example; dmarc=fail header.from=shop.example; "
+        "dmarc=pass header.from=shop.example")))
+    assert (got.verdict, got.spf.result, got.dmarc.result) == ("fail", "fail", "fail")
+
+
 def test_forwarded_mail_with_the_headers_google_adds():
     assert check_sender(_mail(top=[("X-Forwarded-Encrypted", "i=2; x"),
                                    ("X-Google-Smtp-Source", "x")])).verdict == "pass"

@@ -176,7 +176,9 @@ def check_sender(headers: list[dict[str, Any]] | None) -> SenderChecks:
     for source in sources:
         for plain, whole in _clauses(source)[1:]:
             _read_clause(plain, whole, sender, out, certain=source is sources[0])
-    _decide(out, sender, len(authors) if len(from_headers) == 1 else len(from_headers), bool(_values(headers, "list-id")))
+    # An empty extra From still counts: a mail program may be showing that one.
+    named = len(authors) if len(from_headers) == 1 else len(from_headers)
+    _decide(out, sender, named, bool(_values(headers, "list-id")))
     return out
 
 
