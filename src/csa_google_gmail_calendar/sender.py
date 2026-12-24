@@ -6,10 +6,11 @@ Google made at delivery; it doesn't repeat them.
 Two things decide the shape of this module.
 
 **Anybody can write an `Authentication-Results` header into the mail they send**, naming
-`mx.google.com` and saying everything passed. Only the one Google added counts, and position is
-what tells them apart: each server adds its headers above what it received, so Google's form an
-unbroken run at the top. `_googles_results` accepts nothing after the first header that Google
-does not add. An order it does not recognise gives `unavailable`, never a pass.
+`mx.google.com` and saying everything passed. Position tells them apart: each server adds its
+headers above what it received. Google writes its results twice, once below its arrival stamp
+(`Received: ... by mx.google.com`), next to the sender's own headers, and once above it, as
+`ARC-Authentication-Results`. Only the copy above is read, because a sender can't write there. An
+order this module does not recognise gives `unavailable`, never a pass.
 
 That rests on Gmail's delivery. A message put straight into the mailbox by an app with access to
 it (`messages.insert`, a mail import) keeps the headers it came with, and can't be told apart.
@@ -99,28 +100,25 @@ def _values(headers: list[dict[str, Any]], name: str) -> list[str]:
     return [h.get("value", "") for h in headers if h.get("name", "").lower() == name]
 
 
-def _googles_results(headers: list[dict[str, Any]]) -> list[str]:
-    """The results in Google's run of headers. The first is Google's. Google may add more, but
-    the sender's own could also follow directly, so the caller lets those only count against."""
-    arrived = False
-    results: list[str] = []
+def _googles_results(headers: list[dict[str, Any]]) -> str | None:
+    """The results Google wrote above its own arrival stamp, or `None`."""
+    results = None
     for header in headers:
         name, value = header.get("name", "").lower(), header.get("value", "")
         if name not in _ADDED_BY_GOOGLE:
-            break               # from here down, the sender wrote it
+            return None             # somebody else's words before any arrival at Google
         if name == "received":
-            if arrived:
-                break           # the hop before Google: also somebody else's words
-            arrived = _BY_GOOGLE.search(_clauses(value)[0][0]) is not None
-            if not arrived and value.split()[:1] != ["by"]:
+            if _BY_GOOGLE.search(_clauses(value)[0][0]):
+                return results
+            if value.split()[:1] != ["by"]:
                 # Google's own internal hops say only "by". This one names where the mail came
-                # from and it isn't the arrival at Google, so it was written inside: what
-                # follows is the sender's.
-                break
-        elif (name == "authentication-results" and arrived
-              and _clauses(value)[0][0].split()[:1] == [_GOOGLE]):
-            results.append(value)
-    return results
+                # from and it isn't the arrival at Google, so it was written inside.
+                return None
+        elif name == "arc-authentication-results" and results is None:
+            first, *second = [(plain.split() or [""])[0] for plain, _ in _clauses(value)[:2]]
+            if first.startswith("i=") and second == [_GOOGLE]:
+                results = value
+    return None
 
 
 def _clauses(value: str) -> list[tuple[str, str]]:
@@ -166,30 +164,31 @@ def check_sender(headers: list[dict[str, Any]] | None) -> SenderChecks:
         m[1].lower() for v in _values(headers, "dkim-signature")
         if (m := re.search(r"(?:^|;)\s*d=\s*([^;\s]+)", v))})
 
-    sources = _googles_results(headers)
-    if not sources:
+    source = _googles_results(headers)
+    if source is None:
         out.reason = ("There is no result here that is certain to be Google's. "
                       "That is normal for mail you wrote, and for mail sent inside your own "
                       "organization. For anything else, treat the sender as unproven.")
         return out
-    out.source = "\n".join(" ".join(source.split()) for source in sources)
-    for source in sources:
-        for plain, whole in _clauses(source)[1:]:
-            _read_clause(plain, whole, sender, out, certain=source is sources[0])
+    out.source = " ".join(source.split())
+    for plain, whole in _clauses(source)[2:]:
+        _read_clause(plain, whole, sender, out)
     # An empty extra From still counts: a mail program may be showing that one.
     named = len(authors) if len(from_headers) == 1 else len(from_headers)
     _decide(out, sender, named, bool(_values(headers, "list-id")))
     return out
 
 
-def _read_clause(plain: str, whole: str, sender: str, out: SenderChecks, *,
-                 certain: bool) -> None:
+def _replaces(new: Check, old: Check | None) -> bool:
+    """Of two answers to one question, a failure stands, and a pass never improves on another."""
+    return old is None or new.result == "fail" or old.result == "pass"
+
+
+def _read_clause(plain: str, whole: str, sender: str, out: SenderChecks) -> None:
     words = re.sub(r"\s*=\s*", "=", plain).split()      # `dmarc = fail` is allowed
     if not words or "=" not in words[0]:
         return
     method, _, result = words[0].lower().partition("=")
-    if result == "pass" and not certain:
-        return
     found = dict(w.split("=", 1) for w in words[1:] if "=" in w)
     if method == "arc":
         out.arc = result
@@ -205,7 +204,7 @@ def _read_clause(plain: str, whole: str, sender: str, out: SenderChecks, *,
         check.matches_from = check.matches_from and "smtp.mailfrom" in found
         address = _IP.search(whole)
         check.detail = address[1] if address else ""
-        if out.spf is None or result != "pass":     # of two answers, the worse one stands
+        if _replaces(check, out.spf):
             out.spf = check
     elif method == "dkim":
         check.detail = found.get("header.s", "")
@@ -213,7 +212,7 @@ def _read_clause(plain: str, whole: str, sender: str, out: SenderChecks, *,
     else:
         policy = _POLICY.search(whole)
         check.detail = policy[1].lower() if policy else ""
-        if out.dmarc is None or result != "pass":
+        if _replaces(check, out.dmarc):
             out.dmarc = check
 
 

@@ -699,11 +699,14 @@ def load_credentials(client_secrets_path: str, token_path: str, required: list[s
     `load_cached_credentials` instead, which has no such branch.
     """
     token_path = os.path.expanduser(token_path)
+    before = token_version(token_path)
     creds = None if force else _read_cached(token_path, required)
     if creds and creds.valid:
         return creds
     if creds and creds.expired and creds.refresh_token:
         _refresh(creds)
+        if token_version(token_path) != before:     # as in `load_cached_credentials`
+            return load_credentials(client_secrets_path, token_path, required)
     else:
         config = read_client_secrets(client_secrets_path)    # we open it; see read_client_secrets (#449)
         creds = InstalledAppFlow.from_client_config(config, required).run_local_server(port=0)
