@@ -3,14 +3,20 @@
 ## Reporting a vulnerability
 
 Open a [GitHub issue](https://github.com/CloudSecurityAlliance/csa-google-gmail-calendar/issues) for
-anything that is not itself sensitive. For a finding that should not be public before it is fixed,
-email **security@cloudsecurityalliance.org** with `csa-google-gmail-calendar` in the subject.
+anything that is not itself sensitive. For a finding that should not be public before it is fixed, use
+[private vulnerability reporting](https://github.com/CloudSecurityAlliance/csa-google-gmail-calendar/security/advisories/new)
+or email **security@cloudsecurityalliance.org** with `csa-google-gmail-calendar` in the subject.
 
 We will acknowledge within five working days. There is no bounty.
 
+**No CVE ID before 1.0.0.** CSA assigns CVE IDs for its own software, but not for software that has not declared version
+1.0.0 ([policy](https://github.com/CloudSecurityAlliance/csa-product-security/blob/main/docs/vulnerability-disclosure-policy.md#cve-identifiers-and-csas-role-as-a-cna)).
+Reports are still triaged and fixed, and may be published as a
+[GitHub security advisory](https://github.com/CloudSecurityAlliance/csa-google-gmail-calendar/security/advisories) with a GHSA ID.
+
 ## What is in scope
 
-The library and MCP server in `src/` are implemented (46 tools; only a live probe against a real
+The library and MCP server in `src/` are implemented (49 tools; only a live probe against a real
 Google account remains before this reads "battle-tested"). The whole surface is in scope,
 particularly:
 

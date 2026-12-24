@@ -21,10 +21,10 @@ Created 2026-09-16.
 
 ## Build
 
-- [ ] **The library, before any tool.** Typed client over Gmail v1 and Calendar v3 with the `Backend`
-  seam and an offline fake. There is no `src/` yet.
+- [x] **The library, before any tool.** ✅ **2026-09-26**
 - [ ] **The 32 unreached read methods**, security-relevant settings families first.
-- [ ] **Message analysis to a verdict** — raw MIME, SPF/DKIM/DMARC/ARC, header-presentation sanity.
+- [ ] **Message analysis to a verdict** — `get_message` reports Google's SPF/DKIM/DMARC results and warnings since
+  2026-12-24 (#57). Still open: raw MIME, ARC's preserved results, threads (#16), and the rest of #17.
   The Mailchimp phish is the regression test.
 - [ ] **The three gaps nobody reaches** — `calendar.calendars` (7), `calendar.acl` (7),
   `gmail.users.settings.filters` (4). Detail and the scope trap in [`GOALS.md`](GOALS.md);
