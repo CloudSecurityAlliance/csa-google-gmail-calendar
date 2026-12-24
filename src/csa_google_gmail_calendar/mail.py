@@ -97,7 +97,7 @@ def _walk(part: dict[str, Any], *, depth: int = 0,
     this message's text, though its files can be downloaded like any other.
     """
     yield part, attached
-    attached = attached or part.get("mimeType") == "message/rfc822"
+    attached = attached or part.get("mimeType", "").lower() == "message/rfc822"
     children = part.get("parts") or ()
     if depth >= _MAX_MIME_DEPTH:
         if children and truncated is not None:

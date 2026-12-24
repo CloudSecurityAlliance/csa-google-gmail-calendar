@@ -197,7 +197,7 @@ def test_the_text_of_an_attached_email_is_not_this_messages_text():
         {"mimeType": "text/csv", "filename": "in.csv", "body": {"attachmentId": "a2"}}]}
     message = {"id": "m1", "payload": {"mimeType": "multipart/mixed", "parts": [
         {"mimeType": "text/html", "body": {"data": _b64("<p>my words</p>")}},
-        {"mimeType": "message/rfc822", "filename": "old.eml", "body": {"attachmentId": "a1"},
+        {"mimeType": "Message/RFC822", "filename": "old.eml", "body": {"attachmentId": "a1"},
          "parts": [inner]}]}}
     api, _ = _api({"users.messages.get": message})
     out = _call(api, "get_message", message_id="m1")
