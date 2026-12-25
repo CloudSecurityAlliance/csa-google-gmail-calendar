@@ -74,7 +74,8 @@ def register_mail_write_tools(app: MCPServer, backend: Backend, policy_obj: poli
 
             Goes to the original sender only (or their `Reply-To` address), exactly as `reply` would, or with
             `reply_to_everyone=true` to everyone on the original except this account, exactly
-            as `reply_all` would. The subject and the conversation are set for you. Check the
+            as `reply_all` would. For a message this account sent, the reply goes to the people in its
+            To. The subject and the conversation are set for you. Check the
             recipients with `get_draft`, and say who they are when you show the draft."""
             r = compose_reply(backend, message_id, everyone=reply_to_everyone)
             raw = _mime.build(r.to, r.subject, body, cc=r.cc, attachments=attachments,

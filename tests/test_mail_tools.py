@@ -18,6 +18,7 @@ brief's literal fixtures assumed - see task-11-report.md for the full account:
    exactly this reason - a real received message always arrives already inside a thread.
 """
 import base64
+import email
 
 import pytest
 from _platform import requires_symlinks
@@ -540,3 +541,41 @@ def test_download_dir_and_attach_dir_must_be_different_directories(tmp_path):
         create_server(backend=FakeBackend(), policy=policy.Policy(),
                      attach_policy=AttachmentPolicy(str(same)),
                      download_policy=DownloadPolicy(str(same)))
+
+
+def _answer(tool, headers, labels, **args):
+    fake = FakeBackend(messages={"m1": {"id": "m1", "threadId": "t1", "labelIds": labels, "payload": {
+        "headers": [{"name": k, "value": v} for k, v in headers.items()]}}},
+        threads={"t1": {}}, profile={"emailAddress": "me@example.com"})
+    _call(create_server(backend=fake, policy=policy.Policy()), tool, message_id="m1", body="ack", **args)
+    raw = _raw_text(fake.sent[-1] if tool != "draft_reply" else next(iter(fake.drafts.values()))["message"])
+    head = email.message_from_string(raw)
+    return head["To"], head["Cc"]
+
+
+@pytest.mark.parametrize("tool", ["reply", "draft_reply"])
+def test_a_reply_to_a_message_you_sent_goes_to_who_you_sent_it_to(tool):
+    sent = {"From": "me@example.com", "Reply-To": "me@example.com",
+            "To": "a@example.org, b@example.org", "Cc": "c@example.org"}
+    assert _answer(tool, sent, ["SENT"]) == ("a@example.org, b@example.org", None)
+
+
+def test_replying_to_all_on_a_message_sent_from_an_alias_leaves_the_alias_out():
+    sent = {"From": "alias@example.com", "To": "a@example.org", "Cc": "c@example.org"}
+    assert _answer("reply_all", sent, ["SENT"]) == ("a@example.org", "c@example.org")
+
+
+def test_a_message_that_only_claims_to_be_from_you_is_answered_as_any_other():
+    """Gmail sets SENT, and nobody else can. From can say anything."""
+    claimed = {"From": "me@example.com", "Reply-To": "x@example.org", "To": "a@example.org"}
+    assert _answer("reply", claimed, ["INBOX"]) == ("x@example.org", None)
+
+
+def test_a_reply_to_a_note_to_yourself_still_goes_to_you():
+    note = {"From": "me@example.com", "To": "me@example.com"}
+    assert _answer("reply", note, ["SENT", "INBOX"]) == ("me@example.com", None)
+
+
+def test_a_message_you_sent_to_nobody_in_to_is_refused_with_the_reason():
+    with pytest.raises(Exception, match="you sent.*nobody in To"):
+        _answer("reply", {"From": "me@example.com", "Cc": "c@example.org"}, ["SENT"])

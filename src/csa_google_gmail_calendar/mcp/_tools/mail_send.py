@@ -59,6 +59,11 @@ def compose_reply(backend: Backend, message_id: str, *, everyone: bool) -> Reply
     # `Reply-To` is where the sender asked for answers: a help desk's case address, say.
     answer_to = [a for _, a in addresses([header(headers, "Reply-To")])]
     sender = answer_to or [a for _, a in addresses([header(headers, "From")])][:1]
+    # Only Gmail sets SENT, so it means this account wrote it, whatever From says. An answer then
+    # goes on to the people it was sent to, as in Gmail; the From address would be ourselves.
+    ours = "SENT" in (message.get("labelIds") or [])
+    if ours:
+        sender = [a for _, a in addresses([header(headers, "To")])]
     cc: list[str] = []
     if everyone:
         me = (backend.get_profile().get("emailAddress") or "").strip().lower()
@@ -87,6 +92,9 @@ def compose_reply(backend: Backend, message_id: str, *, everyone: bool) -> Reply
                 "From/To/Cc - it would otherwise send a reply to nobody but yourself")
     elif sender:
         to = sender
+    elif ours:
+        raise PolicyError(f"message {message_id!r} is one you sent, with nobody in To to reply to. "
+                          "Use reply_all for the people copied, or send_message")
     else:
         raise PolicyError(f"message {message_id!r} has no readable From or Reply-To address to reply to")
     return Reply(to=to, cc=cc or None, subject=ensure_re_prefix(header(headers, "Subject")),
@@ -135,6 +143,8 @@ def register_mail_send_tools(app: MCPServer, backend: Backend, policy_obj: polic
             two tools is exactly the mistake that makes a private reply public or drops people
             who expected to stay in the loop.
 
+            For a message YOU sent, the reply goes on to everybody in its To, as in Gmail.
+
             Threads correctly: the subject gets exactly one `Re:` prefix (never doubled if the
             original already had one), and `In-Reply-To`/`References` are set from the
             original's `Message-ID` so mail clients (including Gmail's own) group this with the
@@ -152,7 +162,8 @@ def register_mail_send_tools(app: MCPServer, backend: Backend, policy_obj: polic
                      attachments: list[str] | None = None) -> dict[str, object]:
             """Reply to the original sender AND every other original recipient - the set is
             exactly `{Reply-To, or else From} ∪ {To} ∪ {Cc}`, minus your OWN main address (read
-            from `get_profile`), deduplicated case-insensitively. An alias of yours is not
+            from `get_profile`), deduplicated case-insensitively. For a message YOU sent, that is
+            its To and Cc. An alias of yours is not
             recognised, so a message sent to one gets you a copy of your own reply.
 
             Use `reply` instead when you mean to answer only the original sender - reply_all
