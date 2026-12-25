@@ -50,6 +50,12 @@ class Reply:
     threading: Threading
 
 
+def _mailbox(address: str) -> str:
+    """The mailbox an address reaches: `me+forms@x` is `me@x`. Only for recognising ourselves."""
+    name, at, domain = address.strip().lower().rpartition("@")
+    return name.partition("+")[0] + at + domain
+
+
 def compose_reply(backend: Backend, message_id: str, *, everyone: bool) -> Reply:
     """Work out a reply to `message_id`, to its sender or to everyone on it except this
     account. One function for `reply`, `reply_all` and `draft_reply`, so a reply that was
@@ -58,17 +64,28 @@ def compose_reply(backend: Backend, message_id: str, *, everyone: bool) -> Reply
     headers = (message.get("payload") or {}).get("headers") or []
     # `Reply-To` is where the sender asked for answers: a help desk's case address, say.
     answer_to = [a for _, a in addresses([header(headers, "Reply-To")])]
-    sender = answer_to or [a for _, a in addresses([header(headers, "From")])][:1]
+    author = [a for _, a in addresses([header(headers, "From")])][:1]
+    sender = answer_to or author
+    # Only Gmail sets SENT, so it means this account wrote it, whatever From says.
+    ours = "SENT" in (message.get("labelIds") or [])
+    me = _mailbox(backend.get_profile().get("emailAddress") or "") if ours or everyone else ""
+    mine = {me, *map(_mailbox, author)} if ours else {me}
+    if ours:
+        # An answer goes on to the people it was sent to, as in Gmail. But a web form sends as the
+        # account, to the account, with the customer in Reply-To: then the customer is the one.
+        sent_to = [a for _, a in addresses([header(headers, "To")])]
+        customer = [a for a in answer_to if _mailbox(a) not in mine]
+        only_me = bool(sent_to) and all(_mailbox(a) in mine for a in sent_to)
+        sender = customer if only_me and customer else sent_to
     cc: list[str] = []
     if everyone:
-        me = (backend.get_profile().get("emailAddress") or "").strip().lower()
-        seen = {me}
+        seen: set[str] = set()
 
         def new(addresses: list[str]) -> list[str]:
             found = []
             for address in addresses:
                 key = address.strip().lower()
-                if key and key not in seen:
+                if key and key not in seen and _mailbox(address) not in mine:
                     seen.add(key)
                     found.append(address)
             return found
@@ -87,6 +104,10 @@ def compose_reply(backend: Backend, message_id: str, *, everyone: bool) -> Reply
                 "From/To/Cc - it would otherwise send a reply to nobody but yourself")
     elif sender:
         to = sender
+    elif ours:
+        copied = addresses([header(headers, "Cc")])
+        raise PolicyError(f"message {message_id!r} is one you sent, with nobody in To to reply to. "
+                          f"Use {'reply_all for the people copied, or ' if copied else ''}send_message")
     else:
         raise PolicyError(f"message {message_id!r} has no readable From or Reply-To address to reply to")
     return Reply(to=to, cc=cc or None, subject=ensure_re_prefix(header(headers, "Subject")),
@@ -126,11 +147,20 @@ def register_mail_send_tools(app: MCPServer, backend: Backend, policy_obj: polic
         @tool(app, annotations=WRITE)
         def reply(message_id: str, body: str,
                  attachments: list[str] | None = None) -> dict[str, object]:
-            """Reply to the ORIGINAL SENDER ONLY, at their `Reply-To` address or
-            addresses when the
-            message gives one (`get_message` shows it, and it can differ from From: check it on
-            an unexpected message) - never the other recipients of the original
-            message. If you mean to keep everyone who was on the original (its To and Cc, minus
+            """Reply to the sender of a message you received, or to everybody in To of one you sent.
+
+            For a message you RECEIVED: the ORIGINAL SENDER ONLY, at their `Reply-To` address or
+            addresses when the message gives one (`get_message` shows it, and it can differ from
+            From: check it on an unexpected message) - never the other recipients.
+
+            For a message YOU SENT: everybody in its To, as in Gmail; `reply_all` adds Cc, and
+            people in Bcc are never included. To write to only one of several, use
+            `send_message`. If its To was only you, with somebody else in `Reply-To`, as web forms
+            do, the reply goes to them, whoever was in Cc or Bcc. If its To had anybody else, or an
+            alias of yours it was not sent from, its `Reply-To` is not used: to answer that
+            address, use `send_message`.
+
+            If you mean to keep everyone who was on the original (its To and Cc, minus
             yourself) on the reply, use `reply_all` instead; choosing the wrong one of these
             two tools is exactly the mistake that makes a private reply public or drops people
             who expected to stay in the loop.
@@ -152,10 +182,13 @@ def register_mail_send_tools(app: MCPServer, backend: Backend, policy_obj: polic
                      attachments: list[str] | None = None) -> dict[str, object]:
             """Reply to the original sender AND every other original recipient - the set is
             exactly `{Reply-To, or else From} ∪ {To} ∪ {Cc}`, minus your OWN main address (read
-            from `get_profile`), deduplicated case-insensitively. An alias of yours is not
+            from `get_profile`), deduplicated case-insensitively. For a message YOU sent, that is
+            its To and Cc, never its Bcc; if its To was only you, its `Reply-To`
+            address and Cc. An alias of yours is not
             recognised, so a message sent to one gets you a copy of your own reply.
 
-            Use `reply` instead when you mean to answer only the original sender - reply_all
+            Use `reply` to leave out the people in Cc and, on a message you received, the others in
+            To - reply_all
             is the tool for keeping a group conversation intact, and using it when a private
             reply was intended is a real, public mistake, not merely an inconvenience to the
             wrong people.

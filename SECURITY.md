@@ -16,8 +16,8 @@ Reports are still triaged and fixed, and may be published as a
 
 ## What is in scope
 
-The library and MCP server in `src/` are implemented (49 tools; only a live probe against a real
-Google account remains before this reads "battle-tested"). The whole surface is in scope,
+The library and MCP server in `src/` are implemented (49 tools; run by hand against a real
+Google account on 2026-12-24, with no automated live suite yet). The whole surface is in scope,
 particularly:
 
 - **An error in the read/write or capability/scope classification** (`policy.py`,

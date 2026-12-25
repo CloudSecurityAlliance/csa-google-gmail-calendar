@@ -18,7 +18,8 @@ Google LLC.
 
 > **Status: implemented.** A `Backend`/`PolicyBackend`/MCP-tools stack, a local stdio server, an
 > offline test suite, and the config/demo/CI surface described below all exist in `src/` and
-> `tests/`. Only a live probe against a real Google account (task 14 of the first-implementation
+> `tests/`. It was run by hand against a real Google account on 2026-12-24; the changelog for
+> 0.6.0 says what was not tried. An automated live suite (task 14 of the first-implementation
 > plan) remains. The Discovery snapshots, operation inventory, and live captures of the official
 > Google MCP servers below are what the design was built against, kept as evidence rather than
 > superseded by the code.
@@ -308,7 +309,7 @@ capability gating (the auth-lifecycle and configuration-surface tools).
 | `mark_unread` | mail.write | yes |  | Add the `UNREAD` label back to one message. Reverse with `mark_read`. |
 | `modify_message_labels` | mail.write | yes |  | Add and/or remove label IDs on one message - Gmail's one general-purpose |
 | `modify_thread_labels` | mail.write | yes |  | Same as `modify_message_labels`, applied to every message in a thread at once. |
-| `reply` | mail.send | yes |  | Reply to the ORIGINAL SENDER ONLY, at their `Reply-To` address or |
+| `reply` | mail.send | yes |  | Reply to the sender of a message you received, or to everybody in To of one you sent. |
 | `reply_all` | mail.send | yes |  | Reply to the original sender AND every other original recipient - the set is |
 | `report_a_problem` | - | yes | yes | Assemble a bug report for this server: version, OS, Python, and the active |
 | `reschedule_event` | calendar.write |  |  | Move an event to a new start/end time. This is ALL this tool does - it cannot |

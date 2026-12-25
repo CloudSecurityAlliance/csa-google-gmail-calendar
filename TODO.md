@@ -49,7 +49,8 @@ Created 2026-09-16.
 - [x] **[#9](https://github.com/CloudSecurityAlliance/csa-google-gmail-calendar/issues/9) There is no receive** ✅ **2026-09-26 (partial)** — `users.watch` stays omitted deliberately (needs a Cloud project, a Pub/Sub topic, a public HTTPS endpoint this stdio server cannot offer). `list_history`'s statefulness is resolved: `FakeBackend` now has a seedable `history` store (task 13), so "something changed" is a tested branch, not only "nothing did" — see `backend.py`'s `list_history` and `tests/test_backend_contract.py`. Still open: nothing in this codebase automatically APPENDS a history record when a message/label changes (a caller seeds `history=` directly); a full incremental-sync simulation is future work, not required for the tool to be correct or tested.
 - [ ] **[#11](https://github.com/CloudSecurityAlliance/csa-google-gmail-calendar/issues/11) `narrowest_scope` sorts by string length** — fixed by the lattice in Task 1; regenerate the inventory and coverage matrix in the same commit.
 - [x] **Repo-wide `pytest --cov` gate** ✅ **2026-09-26** — was ~65% mid-plan (Task 4), now 91%+ against `fail_under = 90` (Task 13). `_auth_flow.py`/`_login.py`'s genuinely-interactive lines (a real browser, a real WSGI redirect body) are `# pragma: no cover` with a comment naming what covers them (Task 14's gated live suite); everything else in both files now has real unit tests, not a lowered gate.
-- [ ] **Task 14: the gated live probe against a real Google account** — the one remaining task in
+- [ ] **Task 14: an automated live suite against a real Google account** — run by hand on 2026-12-24 for 0.6.0, not yet
+  a suite. The one remaining task in
   [the first-implementation plan](docs/superpowers/plans/2026-09-25-gmail-calendar-first-implementation.md).
   Everything else (library, MCP server, config/demo/CI surface) is implemented and unit-tested
   against `FakeBackend`.
