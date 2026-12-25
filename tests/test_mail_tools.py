@@ -596,3 +596,22 @@ def test_the_advice_to_use_reply_all_is_given_only_when_somebody_was_copied():
     assert "reply_all" not in str(e.value)
     with pytest.raises(Exception, match="reply_all"):
         _answer("reply", {"From": "me@example.com", "Cc": "c@example.org"}, ["SENT"])
+
+
+@pytest.mark.parametrize("tool", ["reply", "draft_reply", "reply_all"])
+def test_a_form_that_writes_to_your_plus_address_is_answered_to_the_customer(tool):
+    form = {"From": "me@example.com", "To": "Me+forms@example.com", "Reply-To": "customer+a@example.org"}
+    assert _answer(tool, form, ["SENT", "INBOX"]) == ("customer+a@example.org", None)
+
+
+def test_replying_to_all_leaves_out_your_plus_address_and_nobody_elses():
+    got = {"From": "a@example.org", "To": "me+list@example.com, b+x@example.org, b+y@example.org"}
+    assert _answer("reply_all", got, ["INBOX"]) == ("a@example.org, b+x@example.org, b+y@example.org", None)
+
+
+@pytest.mark.parametrize("to", [{}, {"To": "undisclosed-recipients:;"}])
+def test_a_blind_copied_mailing_of_yours_does_not_answer_its_reply_to(to):
+    mailing = {"From": "me@example.com", "Reply-To": "team@example.org", **to}
+    with pytest.raises(Exception, match="nobody in To"):
+        _answer("reply", mailing, ["SENT"])
+    assert _answer("reply_all", {**mailing, "Cc": "c@example.org"}, ["SENT"]) == ("c@example.org", None)

@@ -52,7 +52,8 @@ the API, or not with Google at all.
 - **More hidden characters are made visible** (#63): invisible tag characters, a second set of control codes,
   and a bare carriage return.
 - **A reply to a message you sent goes to the people in its To** (#71), as in Gmail. It went to you.
-  `reply_all` adds Cc; Bcc is never included.
+  `reply_all` adds Cc; Bcc is never included. Mail a web form sends from you to you is answered to its `Reply-To`.
+- **`reply_all` leaves out your own `you+something@` address** (#71).
 - **`create_label` sends the two visibility settings Google marks as required.**
 - **`report_a_problem` no longer fails when PyPI's answer is cut off** (#63).
 
