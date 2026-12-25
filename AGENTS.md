@@ -13,8 +13,8 @@ prompt-injection checks). The second is roughly half the product — see §9 of 
 
 > **Implemented.** `src/csa_google_gmail_calendar/` holds the library (`backend.py`, `policy.py`,
 > `auth.py`, `mail.py`, `calendar.py`) and the MCP server (`mcp/`) - 49 tools, an offline test
-> suite against `FakeBackend`, and the config/demo/CI surface. Only a live probe against a real
-> Google account (task 14 of `docs/superpowers/plans/2026-09-25-gmail-calendar-first-
+> suite against `FakeBackend`, and the config/demo/CI surface. It was run by hand against a real
+> Google account on 2026-12-24 (the 0.6.0 changelog says what was not tried). Only an automated live suite (task 14 of `docs/superpowers/plans/2026-09-25-gmail-calendar-first-
 > implementation.md`) remains. The Discovery snapshots, operation inventory, and live captures
 > below are the evidence the design was built against - keep them, they explain *why* the tool
 > vocabulary is what it is, but they no longer describe the repository's own state.

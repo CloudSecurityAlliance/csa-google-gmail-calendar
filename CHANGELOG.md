@@ -41,7 +41,7 @@ the API, or not with Google at all.
   lost connection the server now says the change may have been made, and to look first.
 - **One send could go out twice, with nobody told** (#63). The network library repeats any request whose
   connection closes before an answer arrives. Changes are now sent once.
-- **Replies go to the `Reply-To` address when a message has one**, as in other mail programs. `get_message` now
+- **Replies go to the `Reply-To` address when a message you received has one**, as in other mail programs. `get_message` now
   returns it. `reply_all` also works when only copied people are left to answer.
 - **An attached email's text could be shown as the message's own text.**
 - **Lost connections and expired sign-ins had no explanation**, only "Error executing tool" (#63). Rate limits
@@ -51,7 +51,8 @@ the API, or not with Google at all.
 - **Replies carry the whole chain of `References`**, so other mail programs keep the conversation together.
 - **More hidden characters are made visible** (#63): invisible tag characters, a second set of control codes,
   and a bare carriage return.
-- **A reply to a message you sent goes to the people you sent it to** (#71), as in Gmail. It went to you.
+- **A reply to a message you sent goes to the people in its To** (#71), as in Gmail. It went to you.
+  `reply_all` adds Cc; Bcc is never included.
 - **`create_label` sends the two visibility settings Google marks as required.**
 - **`report_a_problem` no longer fails when PyPI's answer is cut off** (#63).
 

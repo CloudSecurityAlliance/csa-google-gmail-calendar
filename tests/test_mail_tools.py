@@ -579,3 +579,20 @@ def test_a_reply_to_a_note_to_yourself_still_goes_to_you():
 def test_a_message_you_sent_to_nobody_in_to_is_refused_with_the_reason():
     with pytest.raises(Exception, match="you sent.*nobody in To"):
         _answer("reply", {"From": "me@example.com", "Cc": "c@example.org"}, ["SENT"])
+
+
+@pytest.mark.parametrize("tool, more", [("reply", {}), ("draft_reply", {}), ("reply_all", {}),
+                                        ("draft_reply", {"reply_to_everyone": True})])
+@pytest.mark.parametrize("me", ["me@example.com", "alias@example.com"])
+def test_a_web_forms_message_from_you_to_you_is_answered_to_the_customer(tool, more, me):
+    """Forms and scripts send as the account, to the account, with the customer in Reply-To."""
+    form = {"From": me, "To": me, "Reply-To": "customer@example.org"}
+    assert _answer(tool, form, ["SENT", "INBOX"], **more) == ("customer@example.org", None)
+
+
+def test_the_advice_to_use_reply_all_is_given_only_when_somebody_was_copied():
+    with pytest.raises(Exception, match="nobody in To") as e:
+        _answer("reply", {"From": "me@example.com"}, ["SENT"])
+    assert "reply_all" not in str(e.value)
+    with pytest.raises(Exception, match="reply_all"):
+        _answer("reply", {"From": "me@example.com", "Cc": "c@example.org"}, ["SENT"])

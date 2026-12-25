@@ -72,10 +72,10 @@ def register_mail_write_tools(app: MCPServer, backend: Backend, policy_obj: poli
             person to check. This is the safe way to answer mail: nothing is sent until
             `send_draft`, or until they press Send in Gmail.
 
-            Goes to the original sender only (or their `Reply-To` address), exactly as `reply` would, or with
+            Goes to the sender of a message you received (or their `Reply-To` address), or to everybody in
+            To of a message you sent, exactly as `reply` would. Or with
             `reply_to_everyone=true` to everyone on the original except this account, exactly
-            as `reply_all` would. For a message this account sent, the reply goes to the people in its
-            To. The subject and the conversation are set for you. Check the
+            as `reply_all` would. The subject and the conversation are set for you. Check the
             recipients with `get_draft`, and say who they are when you show the draft."""
             r = compose_reply(backend, message_id, everyone=reply_to_everyone)
             raw = _mime.build(r.to, r.subject, body, cc=r.cc, attachments=attachments,
