@@ -155,9 +155,10 @@ def register_mail_send_tools(app: MCPServer, backend: Backend, policy_obj: polic
 
             For a message YOU SENT: everybody in its To, as in Gmail; `reply_all` adds Cc, and
             people in Bcc are never included. To write to only one of several, use
-            `send_message`. If it went only to yourself with somebody else in `Reply-To`, as web
-            forms do, the reply goes to them. If it also went to anybody else, or to an alias of
-            yours, its `Reply-To` is not used: to answer that address, use `send_message`.
+            `send_message`. If its To was only you, with somebody else in `Reply-To`, as web forms
+            do, the reply goes to them, whoever was in Cc or Bcc. If its To had anybody else, or an
+            alias of yours it was not sent from, its `Reply-To` is not used: to answer that
+            address, use `send_message`.
 
             If you mean to keep everyone who was on the original (its To and Cc, minus
             yourself) on the reply, use `reply_all` instead; choosing the wrong one of these
